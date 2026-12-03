@@ -268,10 +268,12 @@ void GuiApplication::childDestroyed(QObject *obj)
 	{
 		m_microtunerConfig = nullptr;
 	}
-	else if (obj == static_cast<QObject*>(m_aideChatView))
+#ifdef LMMS_HAVE_AIDE
+	else if (obj == m_aideChatView)
 	{
 		m_aideChatView = nullptr;
 	}
+#endif
 	else if (obj == m_controllerRackView)
 	{
 		m_controllerRackView = nullptr;
