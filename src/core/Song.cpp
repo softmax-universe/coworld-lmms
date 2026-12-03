@@ -727,6 +727,20 @@ void Song::startExport()
 
 	auto& timeline = getTimeline(PlayMode::Song);
 
+	if (m_exportRange)
+	{
+		// One range, played once.
+		m_exportRange = false;
+		m_exportSongBegin = m_exportLoopBegin = m_exportLoopEnd = m_exportRangeBegin;
+		m_exportSongEnd = m_exportRangeEnd;
+		timeline.setTicks(m_exportRangeBegin.getTicks());
+		m_exportEffectiveLength = m_exportSongEnd - m_exportSongBegin;
+		m_loopRenderRemaining = 1;
+		playSong();
+		m_vstSyncController.setPlaybackState(true);
+		return;
+	}
+
 	if (m_renderBetweenMarkers)
 	{
 		m_exportSongBegin = m_exportLoopBegin = timeline.loopBegin();

@@ -25,6 +25,7 @@
 #include "AideSurface.h"
 
 #include <exception>
+#include <memory>
 
 #include <QDateTime>
 #include <QUuid>
@@ -47,17 +48,22 @@ namespace
 // depend on the plugins this copy of LMMS has.
 const char* const Guide = R"(This client is LMMS, a digital audio workstation (DAW) on the user's desktop, with a chat panel in which the user writes to you. The user makes music in it and you make it with them: you can see the whole project, see what the user does, and change anything a person at the mouse could.
 
-LMMS is a surface. It opens a `surface` session and pushes `surface.event`s; it takes `surface.act`. A policy with `on: "surface.event"` receives the events, and a policy acts with `aide act`.
+LMMS is a surface. It opens a `surface` session and pushes `surface.event`s; it takes `surface.act` and `surface.pull`. A policy with `on: "surface.event"` receives the events, a policy acts with `aide act`, and a policy asks LMMS for a reading with `aide pull`. A pull reads and changes nothing; an action changes something. Never send one as the other.
 
 Events, in `data`:
-- `{"kind": "affordances", "sensors": [...], "actuators": [...]}`: everything LMMS reports and everything you can do in it, sent once per connection. Each actuator has `name`, `description` and `params` (JSON Schema properties). Keep it: it is the reference for every action.
-- `{"kind": "sensor", "sensor": NAME, "seq": N, "value": ...}`: one sensor's value. `project` is the whole project: tracks, instruments, clips and notes, the mixer, every effect, and every control with its `id`, `value`, `min`, `max` and `step`. `user_action` is what the user just did, as edits (not keys or clicks). `transport` is playback. `library` is the instruments, effects, samples and presets installed. `levels` is the mixer's peak levels, off until you turn it on with the `configure_sensor` actuator.
+- `{"kind": "affordances", "sensors": [...], "actuators": [...]}`: everything LMMS reports and everything you can do in it, sent once per connection. Each actuator has `name`, `description` and `params` (JSON Schema properties). Each sensor has `name`, `description`, `reports` (`state` or `events` for one that is pushed, `request` for one you only pull) and, when a pull of it takes arguments, `args`. Keep it: it is the reference for every action and every pull.
+- `{"kind": "sensor", "sensor": NAME, "seq": N, "value": ...}`: one sensor's value. `project` is the outline of the project: the tempo, the song's own controls, and every track and mixer channel with its name and `id`. It comes again after any change, by the user or by you, so it also says that what you pulled earlier may be old. `user_action` is what the user just did, as edits (not keys or clicks). `transport` is playback. `library` is the instruments, effects, samples and presets installed. `levels` is the mixer's peak levels, off until you turn it on with the `configure_sensor` actuator.
+
+Pulls, as the JSON given to `aide pull`:
+- `{"sensor": NAME, "args": {...}}`, answered `{"ok": true, "sensor": NAME, "value": ...}` or `{"ok": false, "error": "..."}`.
+- `project` with `{"track": ID}`, `{"clip": ID}` or `{"mixer_channel": INDEX}` is that one thing in full: its controls with their `id`, `value`, `min`, `max` and `step`, its effects, its clips and their notes. Add `{"bars": [FIRST, LAST]}` for only the clips and notes in those bars, and `"detail"` to leave parts out. Pull a track before you set its controls or write its notes. With no arguments it is the whole project, which a large project does not fit in one message: the pull then fails with `too_large`, and you ask for a part.
+- `audio` is how you hear. `{"mixer_channel": INDEX, "bars": [FIRST, LAST]}` renders those bars of the song as that channel puts them out (0 is the master, which is everything) and answers with the clip as base64 Ogg, and with its peak and RMS levels, which say at once whether it is silent or clipping. One pull returns at most 60 seconds, so ask for a few bars. LMMS must not be playing while it renders, and it takes no action until the render has answered.
 
 Actions, as the JSON given to `aide act`:
 - `{"kind": "actuate", "actuator": NAME, "args": {...}}`, answered `{"ok": true, "result": ...}` or `{"ok": false, "error": "..."}`.
 - `{"kind": "actuate", "actions": [{"actuator": NAME, "args": {...}}, ...]}` applies several in order and stops at the first that fails.
 
-Everything is addressed by the `id` the `project` sensor gives it. Ids last until the project is closed. Time is in ticks: 48 to a quarter note, 12 to a sixteenth, 192 to a 4/4 bar. Keys are MIDI numbers, 60 is middle C.
+Everything is addressed by the `id` the `project` sensor gives it. Ids last until the project is closed. Time is in ticks: 48 to a quarter note, 12 to a sixteenth, 192 to a 4/4 bar. Bars are counted from 1, as LMMS shows them: bar 1 starts at tick 0. Keys are MIDI numbers, 60 is middle C.
 
 Most decisions here are one number on a fixed grid: a control between its `min` and `max` in steps of `step`, a note's velocity, which of sixteen steps of a bar are on. Make those with a decision model: a small fast model called once per decision (in a policy, `aide complete --model`), given the control's range and step and what the user asked for, answering with one value. Keep the slow agent for what to build and why. Everything the user does can be undone by them, and so can everything you do: LMMS takes an undo checkpoint for each action.
 
@@ -185,6 +191,25 @@ void AideSurface::registerEventSensor(const QString& name, const QString& descri
 	m_sensors[name].dirty = false;
 }
 
+void AideSurface::registerReader(const QString& name, const QJsonObject& params, Reader reader)
+{
+	const auto sensor = m_sensors.find(name);
+	if (sensor == m_sensors.end()) { return; }
+	sensor->params = params;
+	sensor->reader = std::move(reader);
+	m_offered = false;
+}
+
+void AideSurface::registerPulledSensor(const QString& name, const QString& description, const QJsonObject& params,
+	Reader reader)
+{
+	registerSensor(name, description, 0, nullptr);
+	SensorEntry& sensor = m_sensors[name];
+	sensor.dirty = false;
+	sensor.pushed = false;
+	registerReader(name, params, std::move(reader));
+}
+
 void AideSurface::sensorChanged(const QString& name)
 {
 	const auto sensor = m_sensors.find(name);
@@ -194,7 +219,7 @@ void AideSurface::sensorChanged(const QString& name)
 void AideSurface::sensorEvent(const QString& name, const QJsonObject& event)
 {
 	const auto sensor = m_sensors.find(name);
-	if (sensor == m_sensors.end() || sensor->read || !sensor->enabled) { return; }
+	if (sensor == m_sensors.end() || sensor->read || !sensor->pushed || !sensor->enabled) { return; }
 	// With no cogent listening the oldest are dropped: these are news, not state.
 	while (sensor->events.size() >= 200) { sensor->events.removeFirst(); }
 	sensor->events.append(event);
@@ -223,9 +248,17 @@ QJsonObject AideSurface::affordances() const
 	for (const QString& name : m_sensorOrder)
 	{
 		const SensorEntry& sensor = m_sensors[name];
-		sensors.append(QJsonObject{{"name", name}, {"description", sensor.description},
-			{"reports", sensor.read ? "state" : "events"}, {"enabled", sensor.enabled},
-			{"min_interval_ms", sensor.minIntervalMs}});
+		QJsonObject offered{{"name", name}, {"description", sensor.description},
+			{"reports", !sensor.pushed ? "request" : sensor.read ? "state" : "events"}};
+		if (sensor.pushed)
+		{
+			offered.insert("enabled", sensor.enabled);
+			offered.insert("min_interval_ms", sensor.minIntervalMs);
+		}
+		// What a `surface.pull` of it takes. A sensor that reports events has nothing to pull.
+		if (sensor.read || sensor.reader) { offered.insert("pull", true); }
+		if (sensor.reader) { offered.insert("args", sensor.params); }
+		sensors.append(offered);
 	}
 	for (const QString& name : m_actuatorOrder)
 	{
@@ -236,10 +269,54 @@ QJsonObject AideSurface::affordances() const
 	return {{"kind", "affordances"}, {"app", "lmms"}, {"sensors", sensors}, {"actuators", actuators}};
 }
 
-QJsonValue AideSurface::readSensor(const QString& name, int detail) const
+QJsonValue AideSurface::readSensor(const QString& name) const
 {
 	const auto sensor = m_sensors.constFind(name);
-	return sensor != m_sensors.constEnd() && sensor->read ? sensor->read(detail) : QJsonValue();
+	return sensor != m_sensors.constEnd() && sensor->read ? sensor->read() : QJsonValue();
+}
+
+QString AideSurface::pull(const QJsonObject& data, std::function<void(const QJsonObject& answer)> answered)
+{
+	if (!data.value("sensor").isString()) { return "A pull names its `sensor`, and may give `args`."; }
+	if (data.contains("args") && !data.value("args").isObject()) { return "A pull's `args` is an object."; }
+	const QString name = data.value("sensor").toString();
+	const auto finish = [answered = std::move(answered), name](const AideOutcome& reading) {
+		QJsonObject answer{{"ok", reading.ok}, {"sensor", name}};
+		if (reading.ok) { answer.insert("value", reading.value); }
+		else { answer.insert("error", reading.error); }
+		answered(answer);
+	};
+	const auto sensor = m_sensors.constFind(name);
+	if (sensor == m_sensors.constEnd())
+	{
+		finish(AideOutcome::failed(QString("LMMS has no sensor named %1. The `affordances` event lists them.").arg(name)));
+		return {};
+	}
+	if (!sensor->reader)
+	{
+		if (sensor->read) { finish(AideOutcome::done(sensor->read())); }
+		else { finish(AideOutcome::failed(QString("`%1` reports events as they happen. There is nothing to pull.").arg(name))); }
+		return {};
+	}
+	// A reader may answer later, when what it makes is ready. Until then what
+	// moves in LMMS is the reading's doing, and no reader may take LMMS down.
+	++m_reading;
+	const auto answeredAlready = std::make_shared<bool>(false);
+	const Answer answer = [this, answeredAlready, finish](const AideOutcome& reading) {
+		if (*answeredAlready) { return; }
+		*answeredAlready = true;
+		--m_reading;
+		finish(reading);
+	};
+	try
+	{
+		sensor->reader(data.value("args").toObject(), answer);
+	}
+	catch (const std::exception& error)
+	{
+		answer(AideOutcome::failed(QString("LMMS could not read that: %1").arg(QString::fromLocal8Bit(error.what()))));
+	}
+	return {};
 }
 
 QJsonArray AideSurface::pendingEvents(const QString& name) const
@@ -254,6 +331,12 @@ AideOutcome AideSurface::actuate(const QString& name, const QJsonObject& args)
 	if (actuator == m_actuators.constEnd())
 	{
 		return AideOutcome::failed(QString("LMMS has no actuator named %1. The `affordances` event lists them.").arg(name));
+	}
+	if (m_reading > 0)
+	{
+		// A reading that takes time is a render, which plays the song where nobody hears it.
+		return AideOutcome::failed("LMMS is making a reading you pulled, and changes nothing until it has answered. "
+			"Send the action again then.");
 	}
 	// Nothing a cogent asks for may take LMMS down: what an actuator throws is
 	// its failure, told to the cogent.
@@ -308,6 +391,10 @@ QJsonObject AideSurface::act(const QJsonObject& data, QString* rejected)
 	{
 		answer = one(data);
 	}
+	else if (data.contains("sensor"))
+	{
+		return reject("A sensor is read with `surface.pull` (`aide pull`), never as an action.");
+	}
 	else
 	{
 		return reject("An action names its `actuator`, or lists `actions`.");
@@ -318,13 +405,13 @@ QJsonObject AideSurface::act(const QJsonObject& data, QString* rejected)
 
 void AideSurface::onBound()
 {
+	++m_connection;
 	m_offered = false;
 	m_offering = false;
 	m_holdUntil = 0;
 	for (SensorEntry& sensor : m_sensors)
 	{
 		sensor.inFlight = false;
-		sensor.detail = 0;
 		if (sensor.read) { sensor.dirty = true; }
 	}
 	m_link->registerClientGuide(Guide);
@@ -426,6 +513,20 @@ void AideSurface::onRequested(const QString& id, const QString& name, const QJso
 		if (rejected.isEmpty()) { m_link->reply(id, {{"data", answer}}); }
 		else { m_link->reject(id, rejected); }
 	}
+	else if (name == "surface.pull")
+	{
+		// The reading is the reply. One that was a while in the making is
+		// answered only on the connection that asked: the cogent asks again
+		// on a new one. An answer over the relay's limit is refused by the
+		// link as `too_large`.
+		const quint64 connection = m_connection;
+		const QJsonObject query = params.value("data").toObject();
+		const QString rejected = pull(query, [this, id, connection, query](const QJsonObject& answer) {
+			if (m_link && connection == m_connection) { m_link->reply(id, {{"data", answer}}); }
+			emit pulled(query, answer);
+		});
+		if (!rejected.isEmpty()) { m_link->reject(id, rejected); }
+	}
 	else if (name == "clarification.request")
 	{
 		// Shown in the chat; what the user writes next is the answer.
@@ -493,7 +594,7 @@ void AideSurface::pump()
 	{
 		SensorEntry& sensor = m_sensors[name];
 		const bool due = sensor.read ? sensor.dirty : !sensor.events.isEmpty();
-		if (sensor.enabled && due && !sensor.inFlight && now() - sensor.pushedAt >= sensor.minIntervalMs)
+		if (sensor.pushed && sensor.enabled && due && !sensor.inFlight && now() - sensor.pushedAt >= sensor.minIntervalMs)
 		{
 			push(sensor);
 		}
@@ -505,7 +606,7 @@ void AideSurface::push(SensorEntry& sensor)
 	QJsonValue value;
 	if (sensor.read)
 	{
-		value = sensor.read(sensor.detail);
+		value = sensor.read();
 		sensor.dirty = false;
 	}
 	else
@@ -530,16 +631,9 @@ void AideSurface::pushRefused(const QString& name, const AideError& error)
 {
 	const auto sensor = m_sensors.find(name);
 	const bool state = sensor != m_sensors.end() && sensor->read;
-	if (error.kind == "too_large")
-	{
-		// The sensor leaves more out next time, and says so in its value.
-		if (state && sensor->detail < 3)
-		{
-			++sensor->detail;
-			sensor->dirty = true;
-		}
-		return;
-	}
+	// A value the relay has no room for is not sent again until it changes.
+	// What a sensor pushes is small, and the cogent pulls the rest.
+	if (error.kind == "too_large") { return; }
 	if (state) { sensor->dirty = true; }
 	if (error.kind == "closed" || error.kind == "timeout") { return; }
 	if (error.kind == "unsupported" || error.kind == "not_found")

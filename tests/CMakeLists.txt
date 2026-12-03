@@ -41,6 +41,10 @@ endforeach()
 # A session with a real cogent, driven from standard input. Not a test that
 # CTest runs: it needs a Softmax credential and the network. See doc/aide.md.
 if(LMMS_HAVE_AIDE)
+	# The surface's test hears an instrument play, so it needs that plugin built and found.
+	add_dependencies(AideSurfaceTest tripleoscillator)
+	target_compile_definitions(AideSurfaceTest PRIVATE AIDE_TEST_PLUGIN_DIR="${CMAKE_BINARY_DIR}/plugins")
+
 	add_executable(AideLiveSession src/aide/AideLiveSession.cpp)
 	target_include_directories(AideLiveSession PRIVATE $<TARGET_PROPERTY:lmmsobjs,INCLUDE_DIRECTORIES>)
 	target_static_libraries(AideLiveSession PRIVATE lmmsobjs)

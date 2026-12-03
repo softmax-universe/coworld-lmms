@@ -1,16 +1,19 @@
 /**
  * A scripted cogent for LMMS: a stand-in for Softmax and for a workspace's relay that starts a real LMMS,
- * takes what its sensors push and works its actuators, as a cogent's policy would with `aide act`.
+ * takes what its sensors push, pulls what they hold back and works its actuators, as a cogent's policy would
+ * with `aide pull` and `aide act`.
  *
  *   node scripted-cogent.mjs /path/to/lmms
  *
- * Done means: LMMS bound, registered its guide, offered its sensors and actuators, pushed the project, and the
- * script built a short piece through the actuators (an instrument track with notes, a mixer channel with an
- * effect, a drum pattern, tempo, playback, undo) with every answer and the next `project` push agreeing. It
- * prints PASS and exits 0, or says what differed and exits 1. The whole run is limited to two minutes.
+ * Done means: LMMS bound, registered its guide, offered its sensors and actuators, pushed the project as an
+ * outline, and the script built a short piece through the actuators (an instrument track with notes, a mixer
+ * channel with an effect, a drum pattern, tempo, playback, undo) with every answer, the next `project` push and
+ * what a pull of the project returns agreeing, and heard a bar of it through a pull of `audio`. It prints PASS
+ * and exits 0, or says what differed and exits 1. The whole run is limited to two minutes.
  *
  * Every frame LMMS sends is checked against the AIDE contract softmax.com publishes, fetched when the script
- * starts (AIDE_CONTRACT names a file to read instead). No copy of the contract is kept here.
+ * starts (AIDE_CONTRACT names a file to read instead). No copy of the contract is kept here. The contract must
+ * define `surface.pull`: until the published one does, name one that does with AIDE_CONTRACT.
  *
  * LMMS runs with its own configuration and working directory under a temporary directory, with no audio or MIDI
  * device, so the run touches nothing of the user's and makes no sound. QT_QPA_PLATFORM=offscreen runs it with
@@ -43,6 +46,8 @@ const contract = JSON.parse(
         return response.text()
       })
 )
+assert(contract.components.schemas.surface_pullResult,
+  'This contract has no surface.pull. Name one that defines it with AIDE_CONTRACT=/path/to/asyncapi.json.')
 const ajv = addFormats(new Ajv({ strict: false, allErrors: true }))
 ajv.addSchema({ components: { schemas: contract.components.schemas } }, 'aide')
 
@@ -134,6 +139,33 @@ function act(data) {
     const timer = setTimeout(() => reject(new Error(`LMMS did not answer ${JSON.stringify(data).slice(0, 200)}`)), 30_000)
     pending.set(id, frame => (clearTimeout(timer), resolve(frame)))
   })
+}
+/** One `surface.pull`, as a policy's `aide pull` sends it. Resolves with the frame LMMS answers. */
+function pullFrame(data) {
+  const id = randomUUID()
+  const params = { scope, data }
+  inContract('surface_pullParams', params)
+  socket.send(JSON.stringify({ jsonrpc: '2.0', id, method: 'surface.pull', params }))
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`LMMS did not answer the pull ${JSON.stringify(data).slice(0, 200)}`)), 30_000)
+    pending.set(id, frame => (clearTimeout(timer), resolve(frame)))
+  })
+}
+/** One sensor read with arguments, expected to work: resolves with its value. */
+async function pull(sensor, args = {}) {
+  const frame = await pullFrame({ sensor, args })
+  assert(frame.result, `the pull of ${sensor} was answered with an error: ${JSON.stringify(frame.error)}`)
+  inContract('surface_pullResult', frame.result)
+  assert.equal(frame.result.data.ok, true, `the pull of ${sensor} failed: ${frame.result.data.error}`)
+  assert.equal(frame.result.data.sensor, sensor)
+  return frame.result.data.value
+}
+/** One pull, expected to be refused by LMMS with a reason. */
+async function unread(sensor, args = {}) {
+  const frame = await pullFrame({ sensor, args })
+  assert.equal(frame.result?.data.ok, false, `the pull of ${sensor} should have failed: ${JSON.stringify(frame).slice(0, 300)}`)
+  assert.match(frame.result.data.error, /\S/)
+  return frame.result.data.error
 }
 /** One actuator, expected to work: resolves with its result. */
 const called = new Set()
@@ -240,7 +272,13 @@ try {
   assert(Buffer.byteLength(seen.guide) <= 32 * 1024, 'the harness takes a guide of at most 32 KiB')
   const affordances = await until('its sensors and actuators', () => seen.affordances)
   assert.deepEqual(seen.sessions.map(each => each.source).sort(), ['surface', 'user'])
-  assert.deepEqual(affordances.sensors.map(each => each.name), ['project', 'transport', 'user_action', 'levels', 'library'])
+  assert.deepEqual(affordances.sensors.map(each => each.name), ['project', 'transport', 'user_action', 'levels', 'library', 'audio'])
+  // Which sensors come by themselves, which can be asked for, and with what arguments.
+  const offered = Object.fromEntries(affordances.sensors.map(each => [each.name, each]))
+  assert.deepEqual(Object.keys(offered.project.args).sort(), ['bars', 'clip', 'detail', 'mixer_channel', 'track'])
+  assert.deepEqual([offered.project.pull, offered.transport.pull, offered.user_action.pull, offered.audio.pull], [true, true, undefined, true])
+  assert.equal(offered.audio.min_interval_ms, undefined, 'a sensor that is only pulled has no interval')
+  assert.deepEqual(Object.keys(offered.audio.args).sort(), ['bars', 'bitrate', 'format', 'mixer_channel'])
   const actuators = affordances.actuators.map(each => each.name)
   for (const name of ['set_control', 'add_track', 'set_notes', 'set_steps', 'add_effect', 'transport', 'undo']) {
     assert(actuators.includes(name), `no actuator ${name}`)
@@ -253,6 +291,14 @@ try {
   const first = (await until('the project', () => seen.sensors.project?.[0])).value
   assert.equal(first.tempo.value, 140)
   assert.equal(first.mixer[0].master, true)
+  // The push is an outline; the rest is there when it is asked for.
+  assert.equal(first.detail, 'outline')
+  assert(first.tracks.every(each => !('controls' in each) && !('clips' in each)), 'the pushed project is an outline')
+  const whole = await pull('project')
+  assert.equal(whole.detail, 'everything')
+  assert.deepEqual(whole.tracks.map(each => each.id), first.tracks.map(each => each.id))
+  assert(whole.tracks.every(each => each.controls.length > 0 && Array.isArray(each.clips)))
+  assert(whole.mixer[0].effects)
 
   // An instrument track, a clip on it, and a melody in the clip.
   const lead = await actuate('add_track', { type: 'instrument', instrument: 'tripleoscillator', name: 'Lead' })
@@ -279,6 +325,42 @@ try {
   assert.equal(effect.plugin, 'amplifier')
   assert.equal((await actuate('set_control', { id: control(effect, 'Volume').id, value: 150 })).value, 150)
 
+  // What was built, pulled a part at a time: one track, one clip, some bars, one mixer channel.
+  const leadNow = await pull('project', { track: lead.id })
+  assert.deepEqual([leadNow.name, leadNow.in, leadNow.mixer_channel], ['Lead', 'song', channel.index])
+  assert.equal(leadNow.clips[0].notes.length, 4)
+  assert.equal((await pull('project', { track: lead.id, detail: 'no_notes' })).clips[0].notes, undefined)
+  const half = await pull('project', { clip: clip.id, bars: [1, 1] })
+  assert.deepEqual([half.track.name, half.notes.length, half.range.start, half.range.end], ['Lead', 4, 0, 192])
+  assert.equal((await pull('project', { clip: clip.id, bars: [2, 4] })).notes.length, 0)
+  const bus = await pull('project', { mixer_channel: channel.index })
+  assert.deepEqual([bus.name, bus.effects[0].plugin, control(bus.effects[0], 'Volume').value], ['Lead bus', 'amplifier', 150])
+  assert.equal((await pull('transport')).playing, false)
+  assert.match(await unread('project', { track: 987654321 }), /id of a track/)
+  assert.match(await unread('project', { track: lead.id, clip: clip.id }), /Name one of/)
+  assert.match(await unread('user_action'), /nothing to pull/)
+  assert.match(await unread('spectrum'), /no sensor named spectrum/)
+  // A request that is not a pull is refused as one, and a pull is never an action.
+  assert.equal((await pullFrame({ kind: 'actuate', actuator: 'undo' })).error?.code, -32602)
+  const pullAsAction = await act({ sensor: 'project' })
+  assert.equal(pullAsAction.error?.code, -32602, JSON.stringify(pullAsAction).slice(0, 300))
+  assert.match(pullAsAction.error.message, /surface\.pull/)
+
+  // The first bar, heard: the lead's own mixer channel, and the whole mix. Nothing is played to the user for it.
+  const heard = await pull('audio', { mixer_channel: channel.index, bars: [1, 1] })
+  assert.deepEqual([heard.name, heard.format, heard.mime, heard.silent], ['Lead bus', 'ogg', 'audio/ogg', false])
+  assert.deepEqual([heard.bars, heard.start, heard.end], [[1, 1], 0, 192])
+  assert(Math.abs(heard.seconds - 240 / 140) < 0.1, `a bar at 140 is ${240 / 140} seconds, not ${heard.seconds}`)
+  assert(heard.peak.left > 0.01 && heard.rms.left > 0.001, JSON.stringify([heard.peak, heard.rms]))
+  const audio = Buffer.from(heard.base64, 'base64')
+  assert.equal(audio.length, heard.bytes)
+  assert.equal(audio.subarray(0, 4).toString('latin1'), 'OggS')
+  assert.equal((await pull('audio', { bars: [1, 1] })).silent, false)
+  assert.equal((await pull('audio', { mixer_channel: channel.index, bars: [9, 9] })).silent, true)
+  assert.match(await unread('audio', { bars: [1, 200] }), /fewer bars/)
+  assert.match(await unread('audio', { mixer_channel: 99 }), /index of a mixer channel/)
+  assert(!seen.sensors.transport?.some(each => each.value.playing), 'a render is not playback')
+
   // A drum row in the pattern editor: four on the floor, as sixteen steps.
   const kick = await actuate('add_track', { type: 'instrument', instrument: 'kicker', name: 'Kick', in: 'patterns' })
   const steps = Array.from({ length: 16 }, (_, step) => step % 4 === 0)
@@ -296,6 +378,7 @@ try {
   await until('that it plays', () => seen.sensors.transport?.some(each => each.value.playing && each.value.position > 0))
   await actuate('configure_sensor', { sensor: 'levels', enabled: true })
   await until('its levels', () => seen.sensors.levels?.at(-1)?.value.channels.length === 2)
+  assert.match(await unread('audio', { bars: [1, 1] }), /LMMS is playing/)
   assert.equal((await actuate('transport', { action: 'stop' })).playing, false)
 
   // What LMMS refuses, and how.
@@ -304,12 +387,17 @@ try {
   const wrongKind = await act({ kind: 'display_view', view: {} })
   assert.equal(wrongKind.error?.code, -32602, JSON.stringify(wrongKind))
 
-  // The project LMMS pushes afterwards is the one that was built.
+  // The project LMMS pushes afterwards is the one that was built, in outline, and a pull has it whole.
   await actuate('rename', { id: lead.id, name: 'Lead synth' })
-  const project = await until('the built project', () => {
+  const outline = await until('the built project', () => {
     const latest = seen.sensors.project.at(-1).value
     return latest.tracks.some(each => each.name === 'Lead synth') && !latest.transport.playing && latest
   })
+  assert.deepEqual([outline.detail, outline.tempo.value], ['outline', 128])
+  assert.deepEqual(outline.tracks.find(each => each.id === lead.id).clip_count, 1)
+  assert.equal(outline.mixer[channel.index].effect_count, 1)
+  const project = await pull('project')
+  assert.deepEqual(project.tracks.map(each => each.id), outline.tracks.map(each => each.id))
   // A track of the pattern editor needs a pattern, which the song holds as a pattern track.
   assert(project.patterns.count >= 1 && project.tracks.some(each => each.type === 'pattern'))
   const built = project.tracks.find(each => each.id === lead.id)
@@ -322,6 +410,7 @@ try {
   // The cogent's own actions are not told back to it as the user's.
   assert.equal(seen.sensors.user_action, undefined)
   assert(Buffer.byteLength(JSON.stringify(project)) < 1024 * 1024)
+  assert(Buffer.byteLength(JSON.stringify(outline)) * 4 < Buffer.byteLength(JSON.stringify(project)), 'the outline is the smaller')
 
   // The rest of the actuators, each once and each checked in its answer.
 
@@ -368,10 +457,9 @@ try {
   await actuate('move_effect', { id: later.id, direction: 'earlier' })
   const mixed = await until('the mixer as it was built', () => {
     const latest = seen.sensors.project.at(-1).value
-    const sending = latest.mixer[channel.index]
-    return sending?.effects.length === 2 && sending.effects[0].id === later.id && latest
+    return latest.mixer[channel.index]?.effect_count === 2 && latest.mixer[second_channel.index]?.name === 'Room' && latest
   })
-  assert.equal(mixed.mixer[second_channel.index].name, 'Room')
+  assert.equal((await pull('project', { mixer_channel: channel.index })).effects[0].id, later.id)
   const send = mixed.mixer[channel.index].sends.find(each => each.to === second_channel.index)
   assert(send && Math.abs(send.amount.value - 0.5) < 0.01, JSON.stringify(mixed.mixer[channel.index].sends))
   await actuate('remove_effect', { id: later.id })
@@ -380,13 +468,13 @@ try {
 
   // Undo and redo of one change. (The volume is the automation clip's now, so another control.)
   const panning = control(lead, 'Panning')
-  const panningOf = project => control(project.tracks.find(each => each.id === lead.id), 'Panning').value
+  const panningNow = async () => control(await pull('project', { track: lead.id, detail: 'no_notes' }), 'Panning').value
   await actuate('set_control', { id: panning.id, value: -40 })
-  await until('the panning set', () => panningOf(seen.sensors.project.at(-1).value) === -40)
+  assert.equal(await panningNow(), -40)
   await actuate('undo')
-  await until('the panning undone', () => panningOf(seen.sensors.project.at(-1).value) === 0)
+  assert.equal(await panningNow(), 0)
   await actuate('redo')
-  await until('the panning redone', () => panningOf(seen.sensors.project.at(-1).value) === -40)
+  assert.equal(await panningNow(), -40)
 
   // The project saved to a file, a new one started, and the saved one opened again.
   const saved = join(home, 'work', 'built.mmp')
@@ -403,7 +491,9 @@ try {
     return latest.file === saved && latest.tracks.some(each => each.name === 'Lead synth') && latest
   })
   assert.equal(reopened.tempo.value, 128)
-  assert.equal(reopened.tracks.find(each => each.name === 'Lead synth').clips[0].notes.length, 4)
+  // A loaded project has new ids: the outline says which.
+  const reopenedLead = reopened.tracks.find(each => each.name === 'Lead synth')
+  assert.equal((await pull('project', { track: reopenedLead.id })).clips[0].notes.length, 4)
   assert.match(await refused('open_project', { file: join(home, 'work', 'none.mmp') }), /no file/)
 
   // Nothing LMMS offers is left untried.
@@ -411,7 +501,8 @@ try {
 
   clearTimeout(limit)
   const verdict = `PASS scripted cogent: ${affordances.actuators.length} actuators, ${affordances.sensors.length} sensors, ` +
-    `${seen.sensors.project.length} project pushes of ${Buffer.byteLength(JSON.stringify(project))} bytes`
+    `${seen.sensors.project.length} project pushes of ${Buffer.byteLength(JSON.stringify(outline))} bytes for a project of ` +
+    `${Buffer.byteLength(JSON.stringify(project))}, and a bar heard in ${heard.bytes} bytes`
   if (process.env.AIDE_TEST_HOLD) {
     console.log(`${verdict}\nHolding: LMMS stays open, the chat is answered and the user's actions are printed. Quit LMMS to end.`)
     held = true

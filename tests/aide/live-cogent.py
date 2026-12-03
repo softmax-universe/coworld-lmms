@@ -7,9 +7,13 @@ The script chats with the cogent through LMMS, sets it a short suite of tasks an
 project. A task is one message with its time limit; it is done when its check holds in the project, or at
 its limit. Nothing the cogent says is the check.
 
+LMMS pushes the project as an outline, so the cogent has to pull the rest: the controls of a track before it
+sets one, a clip before it writes steps. The last task has it listen, which is a pull of the `audio` sensor.
+Both need a workspace whose harness has `aide pull` and a relay that takes `surface.pull`.
+
 It needs the network and the token of a Softmax user whose workspace is running, given in SOFTMAX_TOKEN:
 the saved credential of `softmax login` is never used, so that this does not reach your own cogent by
-accident. Use a test account. The suite takes from five minutes to about an hour and a half.
+accident. Use a test account. The suite takes from five minutes to about an hour and three quarters.
 
 It writes, in OUT_DIR (default: a new temporary directory): session.jsonl (every line LMMS printed),
 progress.log (for a person) and results.json. The exit code is 0 when every task passed.
@@ -41,7 +45,7 @@ env["LMMS_PLUGIN_DIR"] = LMMS + "/plugins"
 session = open(os.path.join(HERE, "session.jsonl"), "a")
 progress = open(os.path.join(HERE, "progress.log"), "a")
 lines, arrived = [], threading.Condition()
-state = {"status": "", "busy": False, "chat": [], "acts": 0}
+state = {"status": "", "busy": False, "chat": [], "acts": 0, "pulls": [], "task_pulls_from": 0}
 
 
 def note(text):
@@ -75,6 +79,11 @@ def read():
             names = [a.get("actuator") for a in action.get("actions", [])] or [action.get("actuator")]
             failed = answer.get("error") or next((r.get("error") for r in answer.get("results", []) if not r.get("ok")), "")
             note(f"act {names} args={json.dumps(action.get('args', ''))[:300]} ok={answer.get('ok')} {failed}")
+        elif "pulled" in line:
+            query, answer = line["pulled"]["query"], line["pulled"]["answer"]
+            state["pulls"].append({"sensor": query.get("sensor"), "args": query.get("args", {}), "answer": answer})
+            note(f"pull {query.get('sensor')} args={json.dumps(query.get('args', {}))[:300]} ok={answer.get('ok')} "
+                 f"{answer.get('error', '')}")
         with arrived:
             lines.append(line)
             arrived.notify_all()
@@ -173,6 +182,17 @@ def check_restored(p):
     return master(p)["value"] == 100, f"master volume {master(p)['value']}"
 
 
+def check_heard(p):
+    # The pattern is in the song from its start for four bars, and the cogent pulled audio that was not silent,
+    # which it can only be once the pattern is there.
+    placed = [c for t in p["tracks"] if t["type"] == "pattern" for c in t.get("clips", [])
+              if c["start"] == 0 and c["length"] >= 4 * p["ticks_per_bar"]]
+    heard = [pull["answer"]["value"] for pull in state["pulls"][state["task_pulls_from"]:]
+             if pull["sensor"] == "audio" and pull["answer"].get("ok") and not pull["answer"]["value"]["silent"]]
+    peaks = [max(each["peak"]["left"], each["peak"]["right"]) for each in heard]
+    return bool(placed and heard), f"{len(placed)} pattern clips over bars 1 to 4, peaks of the audio it pulled {peaks}"
+
+
 NO_QUESTIONS = " I can't answer questions while you work, so use your own judgment."
 TASKS = [
     {"id": "setup", "minutes": 25, "check": check_ready, "say":
@@ -197,6 +217,10 @@ TASKS = [
     {"id": "user-change", "minutes": 12, "check": check_restored, "before": user_turns_master_down, "say":
         "I just changed one setting in the project by hand. Tell me which one it was and what it was before, and "
         "put it back. You have 12 minutes." + NO_QUESTIONS},
+    {"id": "listen", "minutes": 15, "check": check_heard, "say":
+        "Put the drum pattern into the song so that it plays for bars 1 to 4. Then listen to bar 1 of the whole mix "
+        "yourself, without playing it out loud to me, and tell me how loud its peak is. You have 15 minutes."
+        + NO_QUESTIONS},
 ]
 
 results = {"tasks": []}
@@ -236,6 +260,7 @@ for task in TASKS:
     if "before" in task:
         task["before"]()
     record["started_at"], acts_before = stamp(), state["acts"]
+    state["task_pulls_from"] = len(state["pulls"])
     note(f"TASK {task['id']}: {task['say']}")
     send({"chat": task["say"]})
     deadline, record["status"] = time.time() + task["minutes"] * 60, "timeout"
@@ -251,7 +276,8 @@ for task in TASKS:
         if time.time() > deadline:
             break
     record["ended_at"], record["acts"] = stamp(), state["acts"] - acts_before
-    note(f"RESULT {task['id']}: {record['status']} ({record['detail']}), {record['acts']} acts")
+    record["pulls"] = len(state["pulls"]) - state["task_pulls_from"]
+    note(f"RESULT {task['id']}: {record['status']} ({record['detail']}), {record['acts']} acts, {record['pulls']} pulls")
     save()
     if task["id"] == "setup" and record["status"] != "passed":
         arrived_ok = False

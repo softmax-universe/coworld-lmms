@@ -106,13 +106,22 @@ QString pathOf(const AutomatableModel* model, const QObject* owner)
 	return names.join(" > ");
 }
 
-QJsonObject describeTracks(const TrackContainer* container, AideDetail detail, QJsonArray& into)
+void describeTracks(const TrackContainer* container, AideDetail detail, const AideRange& range, QJsonArray& into)
 {
 	for (Track* track : container->tracks())
 	{
-		if (track->type() != Track::Type::HiddenAutomation) { into.append(describeTrack(track, detail)); }
+		if (track->type() != Track::Type::HiddenAutomation) { into.append(describeTrack(track, detail, range)); }
 	}
-	return {};
+}
+
+const char* const DetailNames[] = {"everything", "no_notes", "no_controls", "outline"};
+
+// True when something from `start` that lasts `length` ticks lies in the
+// range. A step of a beat clip has no length of its own: it lies where it starts.
+bool within(const AideRange& range, int start, int length)
+{
+	if (range.whole) { return true; }
+	return length > 0 ? start < range.end && start + length > range.begin : start >= range.begin && start < range.end;
 }
 
 void listFiles(const QString& root, const QStringList& filters, QJsonArray& into, int limit)
@@ -178,8 +187,10 @@ QJsonArray describeControls(QObject* owner)
 	return controls;
 }
 
-QJsonObject describeClip(Clip* clip, AideDetail detail)
+QJsonObject describeClip(Clip* clip, AideDetail detail, const AideRange& range)
 {
+	// Notes and points are placed from the clip's start; the range is in song time.
+	const int clipStart = clip->startPosition().getTicks();
 	QJsonObject described{{"id", idOf(clip)}, {"start", clip->startPosition().getTicks()},
 		{"length", clip->length().getTicks()}, {"muted", clip->isMuted()}};
 	if (!clip->name().isEmpty()) { described.insert("name", clip->name()); }
@@ -194,6 +205,7 @@ QJsonObject describeClip(Clip* clip, AideDetail detail)
 			QJsonArray notes;
 			for (const Note* note : midi->notes())
 			{
+				if (!within(range, clipStart + note->pos().getTicks(), note->length().getTicks())) { continue; }
 				notes.append(QJsonObject{{"pos", note->pos().getTicks()}, {"len", note->length().getTicks()},
 					{"key", note->key()}, {"vel", note->getVolume()}, {"pan", note->getPanning()}});
 			}
@@ -225,6 +237,7 @@ QJsonObject describeClip(Clip* clip, AideDetail detail)
 			const auto& map = automation->getTimeMap();
 			for (auto point = map.begin(); point != map.end(); ++point)
 			{
+				if (!within(range, clipStart + point.key(), 0)) { continue; }
 				points.append(QJsonObject{{"pos", point.key()}, {"value", tidy(point.value().getInValue())}});
 			}
 			described.insert("points", points);
@@ -249,9 +262,10 @@ QJsonArray describeEffects(EffectChain* chain, AideDetail detail)
 	return effects;
 }
 
-QJsonObject describeTrack(Track* track, AideDetail detail)
+QJsonObject describeTrack(Track* track, AideDetail detail, const AideRange& songRange)
 {
 	const bool inPatterns = track->trackContainer() == Engine::patternStore();
+	const AideRange range = inPatterns ? AideRange{} : songRange;
 	QJsonObject described{{"id", idOf(track)}, {"type", typeName(track->type())}, {"name", track->name()},
 		{"muted", track->isMuted()}, {"solo", track->isSolo()}};
 	if (auto* instrument = dynamic_cast<InstrumentTrack*>(track))
@@ -288,44 +302,48 @@ QJsonObject describeTrack(Track* track, AideDetail detail)
 	if (detail < AideDetail::Outline)
 	{
 		QJsonArray clips;
+		int pattern = 0;
 		for (Clip* clip : track->getClips())
 		{
-			QJsonObject each = describeClip(clip, detail);
-			// A track of the pattern editor has one clip for each pattern, in order.
-			if (inPatterns) { each.insert("pattern", clips.size()); }
-			clips.append(each);
+			if (within(range, clip->startPosition().getTicks(), qMax<int>(1, clip->length().getTicks())))
+			{
+				QJsonObject each = describeClip(clip, detail, range);
+				// A track of the pattern editor has one clip for each pattern, in order.
+				if (inPatterns) { each.insert("pattern", pattern); }
+				clips.append(each);
+			}
+			++pattern;
 		}
 		described.insert("clips", clips);
 	}
-	else
+	described.insert("clip_count", static_cast<int>(track->getClips().size()));
+	return described;
+}
+
+QJsonObject describeMixerChannel(int index, AideDetail detail)
+{
+	MixerChannel* channel = Engine::mixer()->mixerChannel(index);
+	QJsonObject described{{"index", index}, {"name", channel->m_name}};
+	if (index == 0) { described.insert("master", true); }
+	described.insert("volume", describeControl(&channel->m_volumeModel));
+	described.insert("mute", describeControl(&channel->m_muteModel));
+	described.insert("solo", describeControl(&channel->m_soloModel));
+	QJsonArray sends;
+	for (MixerRoute* route : channel->m_sends)
 	{
-		described.insert("clip_count", static_cast<int>(track->getClips().size()));
+		sends.append(QJsonObject{{"to", static_cast<int>(route->receiverIndex())},
+			{"amount", describeControl(route->amount())}});
 	}
+	described.insert("sends", sends);
+	if (detail < AideDetail::Outline) { described.insert("effects", describeEffects(&channel->m_fxChain, detail)); }
+	else { described.insert("effect_count", static_cast<int>(channel->m_fxChain.effects().size())); }
 	return described;
 }
 
 QJsonArray describeMixer(AideDetail detail)
 {
-	Mixer* mixer = Engine::mixer();
 	QJsonArray channels;
-	for (int index = 0; index < mixer->numChannels(); ++index)
-	{
-		MixerChannel* channel = mixer->mixerChannel(index);
-		QJsonObject described{{"index", index}, {"name", channel->m_name}};
-		if (index == 0) { described.insert("master", true); }
-		described.insert("volume", describeControl(&channel->m_volumeModel));
-		described.insert("mute", describeControl(&channel->m_muteModel));
-		described.insert("solo", describeControl(&channel->m_soloModel));
-		QJsonArray sends;
-		for (MixerRoute* route : channel->m_sends)
-		{
-			sends.append(QJsonObject{{"to", static_cast<int>(route->receiverIndex())},
-				{"amount", describeControl(route->amount())}});
-		}
-		described.insert("sends", sends);
-		if (detail < AideDetail::Outline) { described.insert("effects", describeEffects(&channel->m_fxChain, detail)); }
-		channels.append(described);
-	}
+	for (int index = 0; index < Engine::mixer()->numChannels(); ++index) { channels.append(describeMixerChannel(index, detail)); }
 	return channels;
 }
 
@@ -346,10 +364,11 @@ QJsonObject describeTransport()
 		{"tempo", song->getTempo()}, {"length_bars", song->length()}};
 }
 
-QJsonObject describeProject(AideDetail detail)
+QJsonObject describeProject(AideDetail detail, const AideRange& range)
 {
 	Song* song = Engine::getSong();
-	QJsonObject project{{"file", song->projectFileName()}, {"modified", song->isModified()},
+	QJsonObject project{{"detail", DetailNames[static_cast<int>(detail)]},
+		{"file", song->projectFileName()}, {"modified", song->isModified()},
 		{"ticks_per_bar", song->ticksPerBar()}, {"ticks_per_quarter", DefaultTicksPerBar / 4},
 		{"length_bars", song->length()},
 		{"tempo", describeControl(&song->tempoModel())},
@@ -365,8 +384,8 @@ QJsonObject describeProject(AideDetail detail)
 	}
 	project.insert("controls", songControls);
 	QJsonArray tracks, patternTracks;
-	describeTracks(song, detail, tracks);
-	describeTracks(Engine::patternStore(), detail, patternTracks);
+	describeTracks(song, detail, range, tracks);
+	describeTracks(Engine::patternStore(), detail, {}, patternTracks);
 	project.insert("tracks", tracks);
 	// The pattern editor: each of its tracks has one row of steps for each pattern,
 	// and a pattern track of the song places a pattern in time.
@@ -374,15 +393,98 @@ QJsonObject describeProject(AideDetail detail)
 		{"current", Engine::patternStore()->currentPattern()}, {"tracks", patternTracks}});
 	project.insert("mixer", describeMixer(detail));
 	project.insert("transport", describeTransport());
-	if (detail != AideDetail::Everything)
-	{
-		// What a relay message had no room for. A cogent that needs it has to wait for a way to ask.
-		QJsonArray omitted{"notes and automation points"};
-		if (detail >= AideDetail::NoControls) { omitted.append("controls of tracks, instruments and effects"); }
-		if (detail >= AideDetail::Outline) { omitted.append("clips and effects"); }
-		project.insert("omitted", omitted);
-	}
 	return project;
+}
+
+bool rangeOfBars(const QJsonValue& bars, AideRange& range, QString& error)
+{
+	const QJsonArray pair = bars.toArray();
+	const int first = pair.at(0).toInt(), last = pair.at(1).toInt();
+	if (pair.size() != 2 || !pair.at(0).isDouble() || !pair.at(1).isDouble() || first < 1 || last < first)
+	{
+		error = "`bars` is `[first, last]`: two whole numbers counted from 1, the last not before the first. "
+			"`[5, 8]` is bars 5 to 8.";
+		return false;
+	}
+	const int ticksPerBar = Engine::getSong()->ticksPerBar();
+	range = {false, (first - 1) * ticksPerBar, last * ticksPerBar};
+	return true;
+}
+
+QJsonValue describeProjectPart(const QJsonObject& args, QString& error)
+{
+	static const QStringList known{"track", "clip", "mixer_channel", "bars", "detail"};
+	for (const QString& key : args.keys())
+	{
+		if (!known.contains(key))
+		{
+			error = QString("A pull of `project` takes `%1`, not `%2`.").arg(known.join("`, `"), key);
+			return {};
+		}
+	}
+	if (args.contains("track") + args.contains("clip") + args.contains("mixer_channel") > 1)
+	{
+		error = "Name one of `track`, `clip` and `mixer_channel`, or none for the whole project.";
+		return {};
+	}
+	AideDetail detail = AideDetail::Everything;
+	if (args.contains("detail"))
+	{
+		const auto named = std::ranges::find(DetailNames, args.value("detail").toString());
+		if (named == std::end(DetailNames))
+		{
+			error = "`detail` is one of `everything`, `no_notes`, `no_controls` and `outline`.";
+			return {};
+		}
+		detail = static_cast<AideDetail>(named - std::begin(DetailNames));
+	}
+	AideRange range;
+	if (args.contains("bars") && !rangeOfBars(args.value("bars"), range, error)) { return {}; }
+
+	QJsonObject described;
+	const QString stale = " in the project as the `project` sensor last reported it.";
+	if (args.contains("track"))
+	{
+		auto* track = dynamic_cast<Track*>(objectOf(args.value("track")));
+		if (!track)
+		{
+			error = "`track` must be the id of a track" + stale;
+			return {};
+		}
+		described = describeTrack(track, detail, range);
+		described.insert("in", track->trackContainer() == Engine::patternStore() ? "patterns" : "song");
+	}
+	else if (args.contains("clip"))
+	{
+		auto* clip = dynamic_cast<Clip*>(objectOf(args.value("clip")));
+		if (!clip)
+		{
+			error = "`clip` must be the id of a clip" + stale;
+			return {};
+		}
+		described = describeClip(clip, detail, clip->getTrack()->trackContainer() == Engine::patternStore() ? AideRange{} : range);
+		described.insert("track", QJsonObject{{"id", idOf(clip->getTrack())}, {"name", clip->getTrack()->name()}});
+	}
+	else if (args.contains("mixer_channel"))
+	{
+		const int index = args.value("mixer_channel").toInt(-1);
+		if (!args.value("mixer_channel").isDouble() || index < 0 || index >= Engine::mixer()->numChannels())
+		{
+			error = QString("`mixer_channel` must be the index of a mixer channel, from 0 (the master) to %1.")
+				.arg(Engine::mixer()->numChannels() - 1);
+			return {};
+		}
+		described = describeMixerChannel(index, detail);
+	}
+	else
+	{
+		described = describeProject(detail, range);
+	}
+	if (!range.whole)
+	{
+		described.insert("range", QJsonObject{{"bars", args.value("bars")}, {"start", range.begin}, {"end", range.end}});
+	}
+	return described;
 }
 
 QJsonObject describeLibrary()
