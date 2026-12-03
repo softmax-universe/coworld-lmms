@@ -41,13 +41,22 @@ class JournallingObject;
 class Track;
 
 /*! How much a description holds. Each level leaves out what the one before
- *  it left out, and one thing more. */
+ *  it left out, and one thing more. The `project` sensor pushes the outline,
+ *  and a pull of it says which level it wants. */
 enum class AideDetail
 {
 	Everything = 0,
 	NoNotes = 1,    //!< Clips say how many notes they hold, not which.
 	NoControls = 2, //!< Instruments and effects are named, without their controls.
 	Outline = 3     //!< Tracks and mixer channels only.
+};
+
+//! A stretch of the song, in ticks from `begin` up to `end`: a description
+//! given one holds only the clips, notes and automation points that lie in it.
+struct AideRange
+{
+	bool whole = true;
+	int begin = 0, end = 0;
 };
 
 namespace aide
@@ -65,13 +74,24 @@ QJsonObject describeControl(AutomatableModel* model, const QObject* owner = null
  *  under it, which are described with their clip or effect. */
 QJsonArray describeControls(QObject* owner);
 
-QJsonObject describeClip(Clip* clip, AideDetail detail);
+QJsonObject describeClip(Clip* clip, AideDetail detail, const AideRange& range = {});
 QJsonObject describeEffect(Effect* effect, AideDetail detail);
 QJsonArray describeEffects(EffectChain* chain, AideDetail detail);
-QJsonObject describeTrack(Track* track, AideDetail detail);
+//! A track of the pattern editor is not in song time, so `range` leaves it whole.
+QJsonObject describeTrack(Track* track, AideDetail detail, const AideRange& range = {});
+QJsonObject describeMixerChannel(int index, AideDetail detail);
 QJsonArray describeMixer(AideDetail detail);
 QJsonObject describeTransport();
-QJsonObject describeProject(AideDetail detail);
+QJsonObject describeProject(AideDetail detail, const AideRange& range = {});
+
+/*! Bars `[first, last]`, counted from 1 as LMMS shows them, as a range of
+ *  ticks. False, with why in `error`, when `bars` is not two such numbers. */
+bool rangeOfBars(const QJsonValue& bars, AideRange& range, QString& error);
+/*! What a pull of the `project` sensor asks for: `{track}`, `{clip}` or
+ *  `{mixer_channel}` for that one thing, else the whole project; `bars` for
+ *  only what lies in them; `detail` for how much. Null, with why in `error`,
+ *  when the arguments name nothing LMMS has. */
+QJsonValue describeProjectPart(const QJsonObject& args, QString& error);
 //! The instruments, effects, samples and presets this copy of LMMS has.
 QJsonObject describeLibrary();
 //! Any journalling object, as much as says what it is: for the user's actions.

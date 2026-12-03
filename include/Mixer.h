@@ -147,6 +147,16 @@ public:
 	void prepareMasterMix();
 	void masterMix( SampleFrame* _buf );
 
+	/*! Copies what channel `index` puts out in each period, after its effects
+	 *  and its fader, into `into`, which holds one period of frames. Null stops
+	 *  it. A channel's buffer is cleared at the end of the mix, so a render of
+	 *  one channel takes its audio here. */
+	void setChannelTap(int index, SampleFrame* into)
+	{
+		m_tapChannel = index;
+		m_tapInto = into;
+	}
+
 	void saveSettings( QDomDocument & _doc, QDomElement & _parent ) override;
 	void loadSettings( const QDomElement & _this ) override;
 
@@ -217,6 +227,9 @@ public:
 private:
 	// the mixer channels in the mixer. index 0 is always master.
 	std::vector<MixerChannel*> m_mixerChannels;
+
+	int m_tapChannel = -1;
+	SampleFrame* m_tapInto = nullptr;
 
 	// make sure we have at least num channels
 	void allocateChannelsTo(int num);

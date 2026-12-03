@@ -37,6 +37,7 @@ ADD_SUBDIRECTORY(tracks)
 if(LMMS_HAVE_AIDE)
 	list(APPEND LMMS_SRCS
 		aide/AideActuators.cpp
+		aide/AideAudio.cpp
 		aide/AideChatView.cpp
 		aide/AideDescribe.cpp
 		aide/AideSensors.cpp

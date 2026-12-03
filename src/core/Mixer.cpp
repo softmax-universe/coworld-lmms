@@ -731,6 +731,19 @@ void Mixer::masterMix( SampleFrame* _buf )
 		: m_mixerChannels[0]->m_volumeModel.value();
 	MixHelpers::addMultiplied(_buf, buffer.data(), v, fpp);
 
+	if (m_tapInto && m_tapChannel >= 0 && m_tapChannel < static_cast<int>(m_mixerChannels.size()))
+	{
+		// The master's buffer already has a sample-exact fader applied, above.
+		MixerChannel* tapped = m_mixerChannels[m_tapChannel];
+		const float tappedVolume = m_tapChannel == 0 ? v : tapped->m_volumeModel.value();
+		zeroSampleFrames(m_tapInto, fpp);
+		if (!tapped->m_muted)
+		{
+			MixHelpers::addMultiplied(m_tapInto,
+				tapped->m_buffer.interleavedBuffer().asSampleFrames().data(), tappedVolume, fpp);
+		}
+	}
+
 	// clear all channel buffers and
 	// reset channel process state
 	for( int i = 0; i < numChannels(); ++i)

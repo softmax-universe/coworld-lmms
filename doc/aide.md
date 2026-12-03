@@ -1,8 +1,8 @@
 # LMMS as a surface of a Softmax cogent
 
 This fork of [LMMS](https://lmms.io) connects to the user's Softmax cogent, so the two make music together in
-one project. The cogent sees the whole project and what the user does in it, and can change anything a person
-at the mouse could. The user writes to the cogent in a chat window inside LMMS (View > Cogent, or Ctrl+8).
+one project. The cogent sees the whole project and what the user does in it, can hear any part of it, and can
+change anything a person at the mouse could. The user writes to the cogent in a chat window inside LMMS (View > Cogent, or Ctrl+8).
 
 A cogent cannot connect to a desktop program itself, so LMMS connects to the cogent's workspace through the
 AIDE relay, with the Qt client of the [AIDE SDK](https://github.com/softmax-universe/aide-sdk) in
@@ -41,6 +41,7 @@ Sign-in is the SDK's: LMMS uses the credential that `softmax login` saved in `~/
 | --- | --- |
 | `src/aide/AideSurface.{h,cpp}` | The connection, the two sessions, the chat, and a registry of sensors and actuators. It knows nothing about music. |
 | `src/aide/AideSensors.cpp` | Registers the sensors, and turns undo checkpoints into the user's actions. |
+| `src/aide/AideAudio.cpp` | The `audio` sensor: renders some bars of one mixer channel when the cogent pulls it. |
 | `src/aide/AideActuators.cpp` | Registers the actuators. |
 | `src/aide/AideDescribe.{h,cpp}` | The project as JSON. |
 | `src/aide/AideChatView.{h,cpp}` | The chat window. |
@@ -48,12 +49,18 @@ Sign-in is the SDK's: LMMS uses the credential that `softmax login` saved in `~/
 The parts of LMMS offer what they have with closures:
 
 ```cpp
-surface.registerSensor("transport", "Playback: ...", 1000, [](int) { return aide::describeTransport(); });
+surface.registerSensor("transport", "Playback: ...", 1000, [] { return aide::describeTransport(); });
+surface.registerReader("project", params, [](const QJsonObject& args, AideSurface::Answer answer) { ... });
+surface.registerPulledSensor("audio", "What some bars sound like: ...", params, reader);
 surface.registerActuator("undo", "Undoes the last change ...", {}, [](const QJsonObject&) { ... });
 ```
 
+A sensor's closure returns what is pushed. A reader answers a pull of that sensor with arguments, at once or
+when the reading is ready, and a pulled sensor has only a reader.
+
 Outside `src/aide` the fork changes little: a checkpoint observer on `ProjectJournal`, two accessors on
-`EffectChain`, the window's menu entry and toolbar button, and the build files.
+`EffectChain`, a tap on one channel of `Mixer`, a range for `Song`'s export, the window's menu entry and
+toolbar button, and the build files.
 
 ### Everything has an id
 
@@ -74,18 +81,22 @@ actuators change is checkpointed too, so the user can undo it, and is left out o
 ## On the wire
 
 LMMS opens a `user` session for the chat and a `surface` session for the rest, registers a `client_guide`, and
-then sends `surface.event`s and takes `surface.act`s, as the AIDE 1.0.0 contract has them.
+then sends `surface.event`s and takes `surface.act`s and `surface.pull`s, as the AIDE 1.0.0 contract has them.
+A pull reads and an action changes. LMMS refuses either sent as the other.
 
 Events, in `data`:
 
 ```json
-{"kind": "affordances", "app": "lmms", "sensors": [{"name", "description", "reports", "enabled", "min_interval_ms"}],
+{"kind": "affordances", "app": "lmms",
+ "sensors": [{"name", "description", "reports", "enabled", "min_interval_ms", "pull", "args"}],
  "actuators": [{"name", "description", "params"}]}
 {"kind": "sensor", "sensor": "project", "seq": 3, "value": {}}
 ```
 
 `affordances` is both lists, sent once per connection and again when the workspace's backend returns. An
-actuator's `params` are JSON Schema properties; a numeric one has `minimum`, `maximum` and `multipleOf`.
+actuator's `params` are JSON Schema properties; a numeric one has `minimum`, `maximum` and `multipleOf`. A
+sensor's `reports` is `state`, `events`, or `request` for one that is never pushed. `pull` is true when the
+cogent can ask for it, and `args` are the arguments such a pull takes, described as an actuator's `params` are.
 
 Actions, in `data`, answered in the result's `data`:
 
@@ -100,11 +111,30 @@ Actions, in `data`, answered in the result's `data`:
 A failed actuator answers `{"ok": false, "error": "why"}`; a list of actions stops at the first that fails. An
 action that is not an `actuate` is answered with a JSON-RPC error.
 
+Pulls, in `data`, answered in the result's `data`:
+
+```json
+{"sensor": "project", "args": {"track": 1234, "bars": [5, 8]}}
+{"ok": true, "sensor": "project", "value": {}}
+
+{"sensor": "audio", "args": {"mixer_channel": 0, "bars": [1, 2]}}
+{"ok": true, "sensor": "audio", "value": {"format": "ogg", "mime": "audio/ogg", "seconds": 3.4, "bytes": 21034,
+ "base64": "T2dnUw...", "peak": {"left": 0.87, "right": 0.87}, "rms": {"left": 0.4, "right": 0.4}, "silent": false}}
+```
+
+The reading is the reply to the request: nothing is delivered later as an event. A pull that cannot be
+answered gets `{"ok": false, "sensor", "error": "why"}`, and data that is not a pull gets a JSON-RPC error. A
+pull changes nothing in the project, so the cogent may send one again. A reading over the relay's message
+limit is refused as `too_large`, never cut short. A sensor that reports a state and takes no arguments, such
+as `transport`, is pulled for what it would push. Bars are counted from 1, as LMMS shows them.
+
 ### Sensors
 
 | Sensor | Reports | When |
 | --- | --- | --- |
-| `project` | The whole project: tempo, time signature, every track with its instrument, the file a sample instrument plays, controls, effects and clips (notes, samples, automation points), the pattern editor, the mixer with sends and effects. | On connection and after any change, at most every 1.5 s. |
+| `project` | Pushed as an outline: tempo, time signature, every track with its id, name, instrument and number of clips, the pattern editor's tracks, the mixer's channels with volume, mute, solo and sends. | On connection and after any change, at most every 1.5 s. |
+| `project`, pulled | The rest: the controls of tracks, instruments and effects, and clips with their notes, samples and automation points. `track`, `clip` or `mixer_channel` asks for that one thing, `bars` for what lies in a range of bars, `detail` for less (`everything`, `no_notes`, `no_controls`, `outline`). Without arguments: the whole project. | When asked. |
+| `audio` | Some bars of one mixer channel, or of the master, rendered off-line: Ogg Vorbis (or WAV) as base64, with the peak and RMS level of each side. At most 60 seconds and 700,000 bytes. Refused while LMMS plays. | When asked. Never pushed. |
 | `user_action` | The user's edits as `{change, object, before}`. | In batches, at most once a second. |
 | `transport` | Playing or not, mode, position in ticks. | On start, stop and jump, and once a second while playing. |
 | `levels` | Peak level of each mixer channel. Off until `configure_sensor` turns it on. | Once a second while playing. |
@@ -112,6 +142,12 @@ action that is not an `actuate` is answered with a JSON-RPC error.
 
 A sensor has at most one push under way, and a value that changes meanwhile is read again afterwards, so a burst
 of changes is one event. Time is in ticks: 48 to a quarter note, 12 to a sixteenth, 192 to a 4/4 bar.
+
+The `audio` sensor plays the bars the way the project export does, into a file encoder in place of the audio
+device, so the user hears nothing, and keeps what one mixer channel carried after its effects and fader. While
+a render runs LMMS takes no action from the cogent and pushes nothing the render moved, and afterwards the
+play position is where it was. The size limit is the relay's: one answer is one message of at most 1 MiB, and
+base64 makes four bytes of three.
 
 ### Actuators
 
@@ -138,26 +174,31 @@ LMMS is a large, deep surface, so it finds the edges of the current contract.
 
 - **The registry is not LMMS's.** `AideSurface`'s registry, coalescing and act dispatch know nothing about
   music. They are what a `registerSensor` / `registerActuator` in the SDK would be, and should move there.
-- **State needs a pull.** Sensors are push-only, so the `project` sensor sends everything again after each
-  change: about 27 KB for two tracks, which will pass the relay's 1 MiB message limit on a real project. When it
-  does, the sensor leaves out notes, then controls, then clips, and says so in `omitted`; the cogent then has no
-  way to ask for the part it needs. A pull of one sensor with arguments (one track, one clip, a bar range) is
-  the missing piece.
-- **Hearing needs a pull too.** `levels` says how loud each channel is. What a channel or the master sounds like
-  is a rendered clip of some bars, which is asked for, not pushed. It is not built, and it is not modelled as an
+- **State needs a pull.** While sensors were push-only, the `project` sensor sent everything again after each
+  change: about 27 KB for two tracks, which would pass the relay's 1 MiB message limit on a real project. With
+  `surface.pull` the push is an outline, about 2 KB for the same project, and the cogent asks for one track,
+  one clip or a range of bars when it needs them.
+- **Hearing is a pull too.** `levels` says how loud each channel is. What a channel or the master sounds like
+  is a rendered clip of some bars, which is asked for and never pushed. It is a sensor with arguments, not an
   actuator that answers with a push.
+- **A reading is one message.** A pull's answer is one reply of at most 1 MiB, so audio is a few bars at a low
+  bitrate, as base64 inside JSON. Longer or better audio needs the contract to carry a reading in parts or as
+  bytes.
+- **A pull can take seconds.** A render is answered when it is done, inside the relay's 30 seconds for a
+  request. The registry's reader takes a callback for that, and answers only on the connection that asked.
 - **An event costs a policy run.** In the harness each `surface.event` starts the coworld's policy once, so the
   surface keeps its events few and large. A cheaper path for frequent small ones would let `levels` and
   `transport` report more often.
-- **An agent cannot act directly.** Only a policy can send `surface.act` (`aide act`). The chat's agent has to
-  work through a policy to change the project.
+- **An agent cannot act or pull directly.** Only a policy can send `surface.act` (`aide act`) and
+  `surface.pull` (`aide pull`). The chat's agent has to work through a policy to change or read the project.
 - **A list that changes.** The lists are pushed once, but they are not fixed: the library differs between
   installs, and a sensor can be turned on later.
 
 ## Tests
 
-`tests/src/aide/AideSurfaceTest.cpp` is a unit test in LMMS's own suite: what the surface gathers of the user's
-actions, with no connection.
+`tests/src/aide/AideSurfaceTest.cpp` is a unit test in LMMS's own suite, with no connection: what the surface
+gathers of the user's actions, what a pull of the project returns for each argument, and a render of one bar of
+a mixer channel, which is checked to be Ogg audio that is not silent and to leave LMMS as it was.
 
 ```sh
 cmake --build build && ./build/tests/AideSurfaceTest
@@ -165,15 +206,18 @@ cmake --build build && ./build/tests/AideSurfaceTest
 
 `tests/aide/scripted-cogent.mjs` starts a real LMMS against a stand-in for Softmax and a workspace's relay, and
 plays a cogent's policy: it takes the sensors' pushes and builds a short piece through the actuators, checking
-each answer and the project LMMS pushes afterwards. It calls every actuator LMMS offers, and fails if one is
-left out. Every frame LMMS sends is checked against the AIDE contract softmax.com publishes, fetched at the
-start. It needs Node 24 and the network, runs for about half a minute with a two-minute limit, and touches
-nothing of the user's.
+each answer, the outline LMMS pushes afterwards and what pulls of the project return, and it pulls a bar of
+audio. It calls every actuator LMMS offers, and fails if one is left out. Every frame LMMS sends is checked
+against the AIDE contract softmax.com publishes, fetched at the start. It needs Node 24 and the network, runs
+for about half a minute with a two-minute limit, and touches nothing of the user's.
 
 ```sh
 cd tests/aide && npm ci
 QT_QPA_PLATFORM=offscreen node scripted-cogent.mjs ../../build/lmms
 ```
+
+The contract must define `surface.pull`. Until the published one does, `AIDE_CONTRACT=/path/to/asyncapi.json`
+names one that does, such as the file in a checkout of the monorepo. No copy is kept here.
 
 With `AIDE_TEST_HOLD=1` and a display, LMMS stays open afterwards with a chat that answers and the user's
 actions printed, to try the surface by hand.
@@ -200,10 +244,17 @@ reach your own cogent by accident. Use a test account.
 | `hat` | Add a closed hi-hat from the library on the off-beats. | Another row has steps 3, 7, 11, 15. |
 | `mix` | The kick is too loud: down by about a third. Pan the hat a little right. | The kick's volume is 55 to 80 and the hat's panning 5 to 50. |
 | `user-change` | (The script turns the master volume to 35.) I changed one setting; say which and put it back. | The master volume is 100. |
+| `listen` | Put the drum pattern into the song for bars 1 to 4, listen to bar 1 of the mix without playing it to me, and say how loud its peak is. | A pattern clip covers bars 1 to 4 and the cogent pulled `audio` that was not silent. |
+
+Since the push became an outline, `kick` and `mix` need a pull of the project too: the Kicker's row and the
+controls of a track are not in the outline. The suite needs a workspace whose harness has `aide pull` and a
+relay that takes `surface.pull`.
 
 #### What a fresh cogent did, on 2026-12-03
 
-One run, with a new test account on softmax.com, so a cogent that had never seen LMMS:
+One run of the first five tasks, with a new test account on softmax.com, so a cogent that had never seen LMMS.
+This was before pulls: LMMS pushed the whole project then. The suite has not been run with a real cogent since
+the push became an outline, because softmax.com does not take `surface.pull` yet.
 
 | Task | Result | Time | Actions |
 | --- | --- | --- | --- |
@@ -233,11 +284,16 @@ One run, with a new test account on softmax.com, so a cogent that had never seen
 
 - Undoing a change to a control that an automation clip moves gives the control a new id, and LMMS cannot redo
   that change. LMMS's own undo does this; the next `project` push has the new id.
-- Playback in `AideLiveSession` has not been tried, so the live suite sets no task that plays.
+- Playback in `AideLiveSession` has not been tried, so the live suite sets no task that plays. A render is
+  not playback: `AideSurfaceTest` renders without a window.
+- A render does not stop the user from editing or pressing play while it runs, as the export's dialog does.
+  It is over in a second or two for a few bars.
+- Without its window LMMS does not widen a track's `Mixer channel` control when the mixer gets a channel, so
+  in `AideLiveSession` a track cannot be sent to a new channel.
+- The `audio` sensor renders the song. It does not play a pattern or a clip by itself.
 
 ## Not built yet
 
-- Audio: rendered clips of a channel or the master, once the contract has a pull.
 - Sub-plugin effects (LADSPA, LV2, VST), which need a key naming the plugin inside its host.
 - The controllers rack (LFO and peak controllers) and the piano roll's detuning curves.
 - Exporting the project to audio.

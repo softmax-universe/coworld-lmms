@@ -27,11 +27,13 @@
 //
 //   {"chat": "text"}                     what the user types in the chat
 //   {"set": {"id": 12, "value": 60}}     the user turns a control
-//   {"project": true}                    print the project as the cogent is told it
+//   {"project": true}                    print the whole project, as a pull of it answers
 //   {"quit": true}
 //
 // and prints one JSON object per line: `status`, `chat`, `busy`, `acted`
-// (each action of the cogent's, with LMMS's answer) and `project`.
+// (each action of the cogent's, with LMMS's answer), `pulled` (each pull of
+// the cogent's, with LMMS's answer, and the size of audio in place of the
+// audio) and `project`.
 //
 //   AideLiveSession CONFIG_FILE
 //
@@ -51,6 +53,7 @@
 #include "AutomatableModel.h"
 #include "ConfigManager.h"
 #include "Engine.h"
+#include "NotePlayHandle.h"
 #include "ProjectJournal.h"
 #include "Song.h"
 
@@ -86,6 +89,8 @@ int main(int argc, char** argv)
 		return 2;
 	}
 	ConfigManager::inst()->loadConfigFile(QString::fromLocal8Bit(argv[1]));
+	// As main() does: the cogent may pull a render, which plays notes.
+	NotePlayHandleManager::init();
 	Engine::init(false);
 	Engine::getSong()->createNewProject();
 	Engine::projectJournal()->setJournalling(true);
@@ -101,6 +106,16 @@ int main(int argc, char** argv)
 	QObject::connect(&surface, &AideSurface::chatBusy, [](bool busy) { say({{"busy", busy}}); });
 	QObject::connect(&surface, &AideSurface::acted, [](const QJsonObject& action, const QJsonObject& answer) {
 		say({{"acted", QJsonObject{{"action", action}, {"answer", answer}}}});
+	});
+	QObject::connect(&surface, &AideSurface::pulled, [](const QJsonObject& query, const QJsonObject& answer) {
+		QJsonObject shown = answer;
+		QJsonObject value = shown.value("value").toObject();
+		if (value.contains("base64"))
+		{
+			value.insert("base64", QString("(%1 characters)").arg(value.value("base64").toString().size()));
+			shown.insert("value", value);
+		}
+		say({{"pulled", QJsonObject{{"query", query}, {"answer", shown}}}});
 	});
 
 	QFile input;
@@ -118,7 +133,7 @@ int main(int argc, char** argv)
 		const QJsonObject command = QJsonDocument::fromJson(line).object();
 		if (command.contains("chat")) { surface.sendChat(command.value("chat").toString()); }
 		else if (command.contains("set")) { say({{"set", userSets(command.value("set").toObject())}}); }
-		else if (command.contains("project")) { say({{"project", surface.readSensor("project")}}); }
+		else if (command.contains("project")) { say({{"project", aide::describeProject(AideDetail::Everything)}}); }
 		else if (command.contains("quit")) { application.quit(); }
 		else { say({{"error", "Not a command: " + QString::fromUtf8(line.trimmed())}}); }
 	});
@@ -127,5 +142,6 @@ int main(int argc, char** argv)
 	say({{"ready", true}});
 	const int result = application.exec();
 	Engine::destroy();
+	NotePlayHandleManager::free();
 	return result;
 }

@@ -46,7 +46,7 @@ namespace lmms
 
 class JournallingObject;
 
-//! What an actuator did: a value to tell the cogent, or why it did nothing.
+//! What an actuator did or a sensor read: a value to tell the cogent, or why there is none.
 struct AideOutcome
 {
 	bool ok = true;
@@ -62,10 +62,14 @@ struct AideOutcome
  *  The cogent cannot connect to a desktop program itself, so LMMS connects
  *  to the cogent's workspace and offers it two lists:
  *
- *  - sensors: what LMMS tells the cogent unasked. Each is pushed as a
- *    `surface.event` when its value changes, no more often than its interval.
+ *  - sensors: what LMMS lets the cogent know. A sensor's value is pushed as a
+ *    `surface.event` when it changes, no more often than its interval, and
+ *    the cogent asks for one with a `surface.pull`, with arguments that say
+ *    which part: what is too large to push, or made only when asked for.
  *  - actuators: what the cogent can do here. Each is called with a
  *    `surface.act` and answered with what it did.
+ *
+ *  A pull reads and an action changes: neither is ever sent as the other.
  *
  *  Both lists are pushed once on every connection. The parts of LMMS
  *  register theirs with `registerSensor` and `registerActuator`; nothing
@@ -79,10 +83,12 @@ class LMMS_EXPORT AideSurface : public QObject
 public:
 	//! An actuator: applies `args` and says what it did.
 	using Actuator = std::function<AideOutcome(const QJsonObject& args)>;
-	/*! A sensor that reports a state: returns its value now. `detail` is 0
-	 *  for everything, and rises by one each time the relay refused the value
-	 *  as too large: the sensor then leaves something out and says what. */
-	using Sensor = std::function<QJsonValue(int detail)>;
+	//! A sensor that reports a state: returns the value it pushes now.
+	using Sensor = std::function<QJsonValue()>;
+	//! Takes the answer to one pull, now or later. Called once.
+	using Answer = std::function<void(const AideOutcome& reading)>;
+	//! Reads a sensor when the cogent asks: `args` say which part of it.
+	using Reader = std::function<void(const QJsonObject& args, Answer answer)>;
 
 	explicit AideSurface(QObject* parent = nullptr);
 	~AideSurface() override;
@@ -104,6 +110,13 @@ public:
 	//! Offers a sensor that reports events, pushed in batches as `{events: [...]}`.
 	void registerEventSensor(const QString& name, const QString& description, int minIntervalMs,
 		bool enabled = true);
+	/*! Lets the cogent pull the sensor `name` with arguments. `params`
+	 *  describes them as an actuator's are described. Without a reader, a
+	 *  pull of a sensor that reports a state answers with what it pushes. */
+	void registerReader(const QString& name, const QJsonObject& params, Reader reader);
+	//! Offers a sensor that is never pushed: its value is made when the cogent pulls it.
+	void registerPulledSensor(const QString& name, const QString& description, const QJsonObject& params,
+		Reader reader);
 
 	//! The state the sensor reports has changed: push it when its interval allows.
 	void sensorChanged(const QString& name);
@@ -120,10 +133,18 @@ public:
 	//! True while an actuator runs: what changes now is the cogent's doing.
 	bool cogentActing() const { return m_acting > 0; }
 
+	/*! Answers the `data` of a `surface.pull`: `{sensor, args}` gets
+	 *  `{ok: true, sensor, value}` or `{ok: false, sensor, error}` in
+	 *  `answered`, now or when the reading is made. Returns why the data is
+	 *  not a pull, and then answers nothing. */
+	QString pull(const QJsonObject& data, std::function<void(const QJsonObject& answer)> answered);
+	//! True while a reader is at work: what moves now is not the user's doing.
+	bool reading() const { return m_reading > 0; }
+
 	//! Both lists, as they are pushed on every connection.
 	QJsonObject affordances() const;
 	//! What a state sensor would push now.
-	QJsonValue readSensor(const QString& name, int detail = 0) const;
+	QJsonValue readSensor(const QString& name) const;
 	//! What an event sensor has gathered and not pushed yet.
 	QJsonArray pendingEvents(const QString& name) const;
 
@@ -135,6 +156,8 @@ public:
 signals:
 	//! A `surface.act` was applied, with this answer: what the sensors report may have changed.
 	void acted(const QJsonObject& action, const QJsonObject& answer);
+	//! A `surface.pull` was answered with this reading.
+	void pulled(const QJsonObject& query, const QJsonObject& answer);
 	void statusChanged(const QString& status);
 	//! A message of the chat with the cogent, oldest first. `role` is `user` or `assistant`.
 	void chatMessage(const QString& role, const QString& name, const QString& text);
@@ -147,11 +170,13 @@ private:
 	struct SensorEntry
 	{
 		QString name, description;
-		Sensor read;         // Null for an event sensor.
+		Sensor read;         // Null for a sensor that reports events or is only pulled.
+		Reader reader;       // Null for a sensor that takes no arguments.
+		QJsonObject params;  // The reader's arguments.
+		bool pushed = true;  // False for a sensor that is only pulled.
 		QJsonArray events;   // What an event sensor has not pushed yet.
 		int minIntervalMs = 1000;
 		bool enabled = true, dirty = false, inFlight = false;
-		int detail = 0;
 		qint64 pushedAt = 0, seq = 0;
 	};
 	struct ActuatorEntry
@@ -188,6 +213,8 @@ private:
 	bool m_offering = false;
 	qint64 m_holdUntil = 0;       // No pushes before this: the cogent refused the last.
 	int m_acting = 0;
+	int m_reading = 0;
+	quint64 m_connection = 0;     // Counts bindings: a reading is answered on the connection that asked.
 	int m_busy = 0;
 	QTimer m_pump;
 };
@@ -195,6 +222,9 @@ private:
 //! Registers what LMMS lets the cogent see: the project, the transport, the
 //! user's edits, the mixer's levels and the library. In AideSensors.cpp.
 void registerAideSensors(AideSurface& surface);
+//! Registers what LMMS lets the cogent hear: a rendered clip of some bars of
+//! one mixer channel. In AideAudio.cpp, called by `registerAideSensors`.
+void registerAideAudio(AideSurface& surface);
 //! Registers what LMMS lets the cogent do. In AideActuators.cpp.
 void registerAideActuators(AideSurface& surface);
 

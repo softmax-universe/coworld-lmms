@@ -201,6 +201,16 @@ public:
 		m_renderBetweenMarkers = renderBetweenMarkers;
 	}
 
+	//! Makes the next export render only from `begin` to `end`, whatever the
+	//! loop markers and the export's loop settings are, and the one after it
+	//! as before.
+	void setExportRange(TimePos begin, TimePos end)
+	{
+		m_exportRangeBegin = begin;
+		m_exportRangeEnd = end;
+		m_exportRange = true;
+	}
+
 	inline PlayMode playMode() const
 	{
 		return m_playMode;
@@ -455,6 +465,9 @@ private:
 	TimePos m_exportLoopEnd;
 	TimePos m_exportSongEnd;
 	TimePos m_exportEffectiveLength;
+	TimePos m_exportRangeBegin;
+	TimePos m_exportRangeEnd;
+	volatile bool m_exportRange = false;
 
 	std::shared_ptr<Scale> m_scales[MaxScaleCount];
 	std::shared_ptr<Keymap> m_keymaps[MaxKeymapCount];
