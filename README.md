@@ -1,3 +1,7 @@
+> **coworld-lmms** is a fork of [LMMS](https://github.com/LMMS/lmms) that connects to your Softmax cogent, so the
+> two of you make music in one project: the cogent sees the project and what you do in it, can change anything
+> you could, and talks with you in a chat window (View > Cogent). See [doc/aide.md](doc/aide.md).
+
 <div align="center">
 	<h1>
 	<img src="https://raw.githubusercontent.com/LMMS/artwork/master/Icon%20%26%20Mimetypes/lmms-64x64.svg" alt="LMMS Logo"><br>LMMS

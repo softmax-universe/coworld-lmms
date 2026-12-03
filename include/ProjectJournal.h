@@ -27,6 +27,7 @@
 
 #include <QHash>
 #include <QStack>
+#include <functional>
 #include <set>
 
 #include "LmmsTypes.h"
@@ -91,6 +92,12 @@ public:
 	//! hack, not used when loading a savefile
 	static jo_id_t idFromSave( jo_id_t id );
 
+	//! Called with each object a checkpoint is taken of, before it changes.
+	//! A checkpoint marks one deliberate edit, so this is how the AIDE surface
+	//! learns of the user's actions without watching the mouse or keyboard.
+	using CheckPointObserver = std::function<void(JournallingObject*)>;
+	void setCheckPointObserver(CheckPointObserver observer) { m_checkPointObserver = std::move(observer); }
+
 	void clearJournal();
 	void stopAllJournalling();
 	JournallingObject * journallingObject( const jo_id_t _id )
@@ -125,6 +132,8 @@ private:
 	CheckPointStack m_redoCheckPoints;
 
 	bool m_journalling;
+
+	CheckPointObserver m_checkPointObserver;
 
 } ;
 

@@ -122,6 +122,7 @@ void ProjectJournal::addJournalCheckPoint( JournallingObject *jo )
 {
 	if( isJournalling() )
 	{
+		if (m_checkPointObserver) { m_checkPointObserver(jo); }
 		m_redoCheckPoints.clear();
 
 		DataFile dataFile( DataFile::Type::JournalData );

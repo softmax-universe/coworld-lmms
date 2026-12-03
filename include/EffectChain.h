@@ -67,6 +67,11 @@ public:
 
 	void clear();
 
+	//! The effects, in the order sound passes through them.
+	const std::vector<Effect*>& effects() const { return m_effects; }
+	//! Whether the chain processes sound at all.
+	BoolModel& enabledModel() { return m_enabledModel; }
+
 
 private:
 	using EffectList = std::vector<Effect*>;

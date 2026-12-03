@@ -14,6 +14,10 @@ set(LMMS_TESTS
 	src/tracks/AutomationTrackTest.cpp
 )
 
+if(LMMS_HAVE_AIDE)
+	list(APPEND LMMS_TESTS src/aide/AideSurfaceTest.cpp)
+endif()
+
 foreach(LMMS_TEST_SRC IN LISTS LMMS_TESTS)
 	# TODO CMake 3.20: Use cmake_path
 	get_filename_component(LMMS_TEST_NAME ${LMMS_TEST_SRC} NAME_WE)
@@ -33,3 +37,13 @@ foreach(LMMS_TEST_SRC IN LISTS LMMS_TESTS)
 	target_compile_features(${LMMS_TEST_NAME} PRIVATE cxx_std_20)
 	target_compile_definitions(${LMMS_TEST_NAME} PRIVATE LMMS_TESTING)
 endforeach()
+
+# A session with a real cogent, driven from standard input. Not a test that
+# CTest runs: it needs a Softmax credential and the network. See doc/aide.md.
+if(LMMS_HAVE_AIDE)
+	add_executable(AideLiveSession src/aide/AideLiveSession.cpp)
+	target_include_directories(AideLiveSession PRIVATE $<TARGET_PROPERTY:lmmsobjs,INCLUDE_DIRECTORIES>)
+	target_static_libraries(AideLiveSession PRIVATE lmmsobjs)
+	target_link_libraries(AideLiveSession PRIVATE ${QT_LIBRARIES})
+	target_compile_features(AideLiveSession PRIVATE cxx_std_20)
+endif()

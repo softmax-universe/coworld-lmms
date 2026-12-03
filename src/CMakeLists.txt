@@ -33,6 +33,17 @@ ADD_SUBDIRECTORY(core)
 ADD_SUBDIRECTORY(gui)
 ADD_SUBDIRECTORY(tracks)
 
+# The AIDE surface: LMMS as seen and played by the user's cogent.
+if(LMMS_HAVE_AIDE)
+	list(APPEND LMMS_SRCS
+		aide/AideActuators.cpp
+		aide/AideChatView.cpp
+		aide/AideDescribe.cpp
+		aide/AideSensors.cpp
+		aide/AideSurface.cpp
+	)
+endif()
+
 LIST(APPEND LMMS_SRCS ${LMMS_COMMON_SRCS})
 
 IF(WANT_QT6)
@@ -193,6 +204,10 @@ target_link_libraries(lmmsobjs
 	${LMMS_REQUIRED_LIBS}
 )
 target_static_libraries(lmmsobjs ringbuffer)
+if(LMMS_HAVE_AIDE)
+	target_link_libraries(lmmsobjs softmax_aide)
+	target_include_directories(lmmsobjs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/aide")
+endif()
 
 set_target_properties(lmms PROPERTIES
 	ENABLE_EXPORTS ON

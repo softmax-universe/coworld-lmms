@@ -50,3 +50,6 @@
 [submodule "plugins/MidiImport/portsmf"]
 	path = plugins/MidiImport/portsmf
 	url = https://github.com/portsmf/portsmf
+[submodule "src/3rdparty/aide-sdk"]
+	path = src/3rdparty/aide-sdk
+	url = https://github.com/softmax-universe/aide-sdk.git

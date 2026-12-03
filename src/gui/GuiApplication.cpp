@@ -32,6 +32,10 @@
 #include "AutomationEditor.h"
 #include "ConfigManager.h"
 #include "ControllerRackView.h"
+#ifdef LMMS_HAVE_AIDE
+#include "AideChatView.h"
+#include "AideSurface.h"
+#endif
 #include "MixerView.h"
 #include "MainWindow.h"
 #include "MicrotunerConfig.h"
@@ -192,6 +196,20 @@ GuiApplication::GuiApplication()
 	m_automationEditor = new AutomationEditorWindow;
 	connect(m_automationEditor, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
 
+#ifdef LMMS_HAVE_AIDE
+	// LMMS_AIDE=0 keeps this copy to itself.
+	if (qEnvironmentVariable("LMMS_AIDE") != "0")
+	{
+		displayInitProgress(tr("Connecting to your cogent"));
+		auto* surface = new AideSurface(this);
+		registerAideSensors(*surface);
+		registerAideActuators(*surface);
+		m_aideChatView = new AideChatView(surface);
+		connect(m_aideChatView, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
+		surface->start();
+	}
+#endif
+
 	splashScreen.finish(m_mainWindow);
 	m_mainWindow->finalize();
 
@@ -250,6 +268,12 @@ void GuiApplication::childDestroyed(QObject *obj)
 	{
 		m_microtunerConfig = nullptr;
 	}
+#ifdef LMMS_HAVE_AIDE
+	else if (obj == m_aideChatView)
+	{
+		m_aideChatView = nullptr;
+	}
+#endif
 	else if (obj == m_controllerRackView)
 	{
 		m_controllerRackView = nullptr;
