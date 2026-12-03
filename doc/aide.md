@@ -16,7 +16,7 @@ Build as upstream LMMS, with Qt WebSockets installed and the submodule fetched. 
 
 ```sh
 git submodule update --init --recursive
-brew bundle install && brew install qtwebsockets
+brew bundle install
 cmake -S . -B build -G Ninja -DWANT_QT6=ON -DCMAKE_PREFIX_PATH=/opt/homebrew
 cmake --build build
 ./build/lmms
