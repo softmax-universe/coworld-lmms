@@ -430,13 +430,17 @@ QJsonValue describeProjectPart(const QJsonObject& args, QString& error)
 	AideDetail detail = AideDetail::Everything;
 	if (args.contains("detail"))
 	{
-		const auto named = std::ranges::find(DetailNames, args.value("detail").toString());
-		if (named == std::end(DetailNames))
+		int level = -1;
+		for (int each = 0; each <= static_cast<int>(AideDetail::Outline); ++each)
+		{
+			if (args.value("detail").toString() == QLatin1String(DetailNames[each])) { level = each; }
+		}
+		if (level < 0)
 		{
 			error = "`detail` is one of `everything`, `no_notes`, `no_controls` and `outline`.";
 			return {};
 		}
-		detail = static_cast<AideDetail>(named - std::begin(DetailNames));
+		detail = static_cast<AideDetail>(level);
 	}
 	AideRange range;
 	if (args.contains("bars") && !rangeOfBars(args.value("bars"), range, error)) { return {}; }

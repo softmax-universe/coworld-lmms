@@ -23,6 +23,7 @@
  */
 
 #include <QtTest>
+#include <cmath>
 
 #include "AideDescribe.h"
 #include "AideSurface.h"
@@ -292,7 +293,7 @@ private slots:
 		const double bar = 4 * 60.0 / song->getTempo();
 		QVERIFY2(std::abs(heard.value("seconds").toDouble() - bar) < 0.1, qPrintable(heard.value("seconds").toVariant().toString()));
 		const QByteArray audio = QByteArray::fromBase64(heard.value("base64").toString().toLatin1());
-		QCOMPARE(audio.size(), heard.value("bytes").toInt());
+		QCOMPARE(static_cast<int>(audio.size()), heard.value("bytes").toInt());
 		QVERIFY(audio.startsWith(magic.toLatin1()));
 		QVERIFY(audio.size() > 2000 && audio.size() < 700000);
 

@@ -26,6 +26,7 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QThread>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <memory>
@@ -128,6 +129,18 @@ double rounded(double value) { return QString::number(value, 'g', 4).toDouble();
 
 bool rendering = false;
 
+// The formats this copy of LMMS was built to encode.
+QJsonObject formatArgument()
+{
+#ifdef LMMS_HAVE_OGGVORBIS
+	return {{"type", "string"}, {"enum", QJsonArray{"ogg", "wav"}}, {"default", "ogg"},
+		{"description", "`ogg` is Ogg Vorbis. `wav` is 16-bit PCM, only a few seconds of which fit."}};
+#else
+	return {{"type", "string"}, {"enum", QJsonArray{"wav"}}, {"default", "wav"},
+		{"description", "16-bit PCM, only a few seconds of which fit."}};
+#endif
+}
+
 void readAudio(AideSurface& surface, const QJsonObject& args, AideSurface::Answer answer)
 {
 	Song* song = Engine::getSong();
@@ -209,7 +222,7 @@ void readAudio(AideSurface& surface, const QJsonObject& args, AideSurface::Answe
 	song->setExportRange(TimePos(range.begin), TimePos(range.end));
 	auto* render = new AideRender(file, channel, static_cast<f_cnt_t>((MaxSeconds + 1) * sampleRate), &surface);
 	QObject::connect(render, &QThread::finished, &surface,
-		[render, folder, path, format, channel, range, wasAt, sampleRate, args, answer] {
+		[render, folder, path, format, channel, range, wasAt, sampleRate, answer] {
 			Song* song = Engine::getSong();
 			Engine::mixer()->setChannelTap(-1, nullptr);
 			// Deletes the file device, which finishes the file.
@@ -271,14 +284,7 @@ void registerAideAudio(AideSurface& surface)
 			{"bars", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "integer"}, {"minimum", 1}}},
 				{"minItems", 2}, {"maxItems", 2},
 				{"description", "`[first, last]`, counted from 1. Without it: the whole song."}}},
-			{"format", QJsonObject{{"type", "string"},
-#ifdef LMMS_HAVE_OGGVORBIS
-				{"enum", QJsonArray{"ogg", "wav"}}, {"default", "ogg"},
-				{"description", "`ogg` is Ogg Vorbis. `wav` is 16-bit PCM, only a few seconds of which fit."}}},
-#else
-				{"enum", QJsonArray{"wav"}}, {"default", "wav"},
-				{"description", "16-bit PCM, only a few seconds of which fit."}}},
-#endif
+			{"format", formatArgument()},
 			{"bitrate", QJsonObject{{"type", "integer"}, {"minimum", 32}, {"maximum", 192}, {"default", 64},
 				{"description", "For `ogg`: the quality, as roughly this many kbit/s. Lower is smaller."}}},
 		},
