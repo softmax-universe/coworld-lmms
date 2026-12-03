@@ -38,6 +38,9 @@
 #include "AboutDialog.h"
 #include "AutomationEditor.h"
 #include "ControllerRackView.h"
+#ifdef LMMS_HAVE_AIDE
+#include "AideChatView.h"
+#endif
 #include "DeprecationHelper.h"
 #include "embed.h"
 #include "Engine.h"
@@ -465,6 +468,12 @@ void MainWindow::finalize()
 	m_toolBarLayout->addWidget( mixer_window, 1, 5 );
 	m_toolBarLayout->addWidget( controllers_window, 1, 6 );
 	m_toolBarLayout->addWidget( project_notes_window, 1, 7 );
+#ifdef LMMS_HAVE_AIDE
+	auto cogent_window = new ToolButton(embed::getIconPixmap("project_notes"),
+		tr("Show/hide the chat with your cogent") + " (Ctrl+8)", this, SLOT(toggleCogentWin()), m_toolBar);
+	cogent_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_8));
+	m_toolBarLayout->addWidget(cogent_window, 1, 8);
+#endif
 	m_toolBarLayout->setColumnStretch( 100, 1 );
 
 	// setup-dialog opened before?
@@ -1006,6 +1015,16 @@ void MainWindow::toggleProjectNotesWin()
 
 
 
+void MainWindow::toggleCogentWin()
+{
+#ifdef LMMS_HAVE_AIDE
+	if (getGUI()->getAideChatView()) { toggleWindow(getGUI()->getAideChatView()); }
+#endif
+}
+
+
+
+
 void MainWindow::togglePianoRollWin()
 {
 	toggleWindow( getGUI()->pianoRoll() );
@@ -1072,6 +1091,10 @@ void MainWindow::updateViewMenu()
 			      tr( "Project Notes" ) + "\tCtrl+7",
 			      this, SLOT(toggleProjectNotesWin())
 		);
+#ifdef LMMS_HAVE_AIDE
+	m_viewMenu->addAction(embed::getIconPixmap("project_notes"), tr("Cogent") + "\tCtrl+8",
+		this, SLOT(toggleCogentWin()));
+#endif
 
 	m_viewMenu->addSeparator();
 	

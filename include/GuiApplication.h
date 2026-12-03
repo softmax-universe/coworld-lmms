@@ -36,6 +36,7 @@ class QSocketNotifier;
 namespace lmms::gui
 {
 
+class AideChatView;
 class AutomationEditorWindow;
 class ControllerRackView;
 class MixerView;
@@ -78,6 +79,8 @@ public:
 	PianoRollWindow* pianoRoll() { return m_pianoRoll; }
 	ProjectNotes* getProjectNotes() { return m_projectNotes; }
 	MicrotunerConfig* getMicrotunerConfig() { return m_microtunerConfig; }
+	//! The chat with the user's cogent, or null in a build without AIDE.
+	AideChatView* getAideChatView() { return m_aideChatView; }
 	AutomationEditorWindow* automationEditor() { return m_automationEditor; }
 	ControllerRackView* getControllerRackView() { return m_controllerRackView; }
 
@@ -102,6 +105,7 @@ private:
 	PianoRollWindow* m_pianoRoll;
 	ProjectNotes* m_projectNotes;
 	MicrotunerConfig* m_microtunerConfig;
+	AideChatView* m_aideChatView = nullptr;
 	ControllerRackView* m_controllerRackView;
 	QLabel* m_loadingProgressLabel;
 	QSocketNotifier* m_sigintNotifier;

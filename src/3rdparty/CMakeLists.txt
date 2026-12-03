@@ -8,6 +8,11 @@ ENDIF()
 add_library(jack_headers INTERFACE)
 target_include_directories(jack_headers INTERFACE jack2/common)
 
+if(LMMS_HAVE_AIDE)
+	set(SOFTMAX_AIDE_QT_MAJOR ${QT_VERSION_MAJOR} CACHE STRING "" FORCE)
+	add_subdirectory(aide-sdk/qt)
+endif()
+
 ADD_SUBDIRECTORY(hiir)
 ADD_SUBDIRECTORY(weakjack)
 

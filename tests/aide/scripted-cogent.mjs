@@ -1,0 +1,334 @@
+/**
+ * A scripted cogent for LMMS: a stand-in for Softmax and for a workspace's relay that starts a real LMMS,
+ * takes what its sensors push and works its actuators, as a cogent's policy would with `aide act`.
+ *
+ *   node scripted-cogent.mjs /path/to/lmms
+ *
+ * Done means: LMMS bound, registered its guide, offered its sensors and actuators, pushed the project, and the
+ * script built a short piece through the actuators (an instrument track with notes, a mixer channel with an
+ * effect, a drum pattern, tempo, playback, undo) with every answer and the next `project` push agreeing. It
+ * prints PASS and exits 0, or says what differed and exits 1. The whole run is limited to two minutes.
+ *
+ * Every frame LMMS sends is checked against the AIDE contract softmax.com publishes, fetched when the script
+ * starts (AIDE_CONTRACT names a file to read instead). No copy of the contract is kept here.
+ *
+ * LMMS runs with its own configuration and working directory under a temporary directory, with no audio or MIDI
+ * device, so the run touches nothing of the user's and makes no sound. QT_QPA_PLATFORM=offscreen runs it with
+ * no display. AIDE_TEST_TRACE=1 prints each frame's kind. AIDE_TEST_HOLD=1 keeps LMMS open after the checks, with
+ * a chat that answers and the user's actions printed, to try the surface by hand.
+ */
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import Ajv from 'ajv/dist/2020.js'
+import addFormats from 'ajv-formats'
+import { WebSocketServer } from 'ws'
+
+const lmms = process.argv[2]
+assert(lmms, 'Usage: node scripted-cogent.mjs /path/to/lmms')
+const TOKEN = 'test-credential'
+const WORKSPACE = '58bda2da-38b3-4d5e-9f3a-0c1d2e3f4a5b'
+const LIMIT_MS = 120_000
+
+const published = 'https://softmax.com/docs/static/aide/1.0.0/asyncapi.json'
+const contract = JSON.parse(
+  process.env.AIDE_CONTRACT
+    ? readFileSync(process.env.AIDE_CONTRACT, 'utf8')
+    : await fetch(published, { signal: AbortSignal.timeout(30_000) }).then(response => {
+        assert(response.ok, `The published AIDE contract returned HTTP ${response.status}`)
+        return response.text()
+      })
+)
+const ajv = addFormats(new Ajv({ strict: false, allErrors: true }))
+ajv.addSchema({ components: { schemas: contract.components.schemas } }, 'aide')
+
+/** `value` is what the contract's schema `name` describes. */
+function inContract(name, value) {
+  const valid = ajv.getSchema(`aide#/components/schemas/${name}`)
+  assert(valid, `The contract has no ${name}`)
+  assert(valid(value), `LMMS sent a frame outside ${name}: ${ajv.errorsText(valid.errors)}\n${JSON.stringify(value).slice(0, 2000)}`)
+}
+
+// What LMMS has sent, and who is waiting for it.
+const seen = { guide: null, affordances: null, sensors: {}, sessions: [], methods: [] }
+const waiters = []
+function arrived() {
+  for (const waiter of [...waiters]) {
+    const value = waiter.test()
+    if (value) {
+      waiters.splice(waiters.indexOf(waiter), 1)
+      waiter.resolve(value)
+    }
+  }
+}
+/** Resolves with the first truthy value of `test`, checked each time LMMS sends something. */
+function until(what, test, seconds = 30) {
+  return new Promise((resolve, reject) => {
+    const waiter = { test, resolve }
+    waiters.push(waiter)
+    const timer = setTimeout(() => reject(new Error(`LMMS did not send ${what} within ${seconds} seconds`)), seconds * 1000)
+    waiter.resolve = value => (clearTimeout(timer), resolve(value))
+    arrived()
+  })
+}
+
+let socket = null
+let sequence = 0
+const pending = new Map()
+const scope = { scope: 'workspace', coworld: null, league: null }
+
+/** The requests LMMS makes of its cogent, answered as a workspace would. */
+function answer(method, params, id) {
+  inContract(`${method.replace('.', '_')}Params`, params)
+  seen.methods.push(method)
+  if (method === 'session.open') {
+    const session = {
+      id: `session-${params.source}`, parent_session_id: null, title: '', started_at: new Date().toISOString(),
+      ended_at: null, active_request_ids: [], pending: [], scope: params.scope ?? scope, revision: 0,
+    }
+    seen.sessions.push({ id, source: params.source, client: params.client })
+    return { session }
+  }
+  if (method === 'chat.history') return { items: [], next_cursor: null }
+  if (method === 'chat.send') {
+    // With AIDE_TEST_HOLD the script stays up after its checks and answers the chat, for a person to try.
+    const text = params.messages[0].content
+    console.log(`chat.send: ${text}`)
+    setTimeout(() => {
+      const record = {
+        id: randomUUID(), session_id: params.session_id, request_id: id, sequence: ++sequence, kind: 'message',
+        message: { role: 'assistant', content: `The scripted cogent heard: ${text}` },
+      }
+      inContract('chat_messageParams', record)
+      socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'chat.message', params: record }))
+      socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'chat.finished', params: { session_id: params.session_id, request_id: id, status: 'completed' } }))
+    }, 500)
+    return { accepted: true, session_id: params.session_id, request_id: id }
+  }
+  if (method === 'surface.event') {
+    const { data } = params
+    if (data.kind === 'client_guide') {
+      seen.guide = data.guide
+      return { data: { registered: true } }
+    }
+    if (data.kind === 'affordances') seen.affordances = data
+    else if (data.kind === 'sensor') {
+      ;(seen.sensors[data.sensor] ??= []).push(data)
+      if (data.sensor === 'user_action' && process.env.AIDE_TEST_HOLD) console.log(`user_action: ${JSON.stringify(data.value.events)}`)
+    }
+    else assert.fail(`LMMS sent an event of an unknown kind: ${JSON.stringify(data).slice(0, 300)}`)
+    return { data: {} }
+  }
+  assert.fail(`LMMS made a request this script has no answer to: ${method}`)
+}
+
+/** One `surface.act`, as a policy's `aide act` sends it. Resolves with the frame LMMS answers. */
+function act(data) {
+  const id = randomUUID()
+  socket.send(JSON.stringify({ jsonrpc: '2.0', id, method: 'surface.act', params: { scope, data } }))
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`LMMS did not answer ${JSON.stringify(data).slice(0, 200)}`)), 30_000)
+    pending.set(id, frame => (clearTimeout(timer), resolve(frame)))
+  })
+}
+/** One actuator, expected to work: resolves with its result. */
+async function actuate(actuator, args = {}) {
+  const frame = await act({ kind: 'actuate', actuator, args })
+  assert(frame.result, `${actuator} was answered with an error: ${JSON.stringify(frame.error)}`)
+  inContract('surface_actResult', frame.result)
+  assert.equal(frame.result.data.ok, true, `${actuator} failed: ${frame.result.data.error}`)
+  return frame.result.data.result
+}
+/** One actuator, expected to be refused by LMMS with a reason. */
+async function refused(actuator, args = {}) {
+  const frame = await act({ kind: 'actuate', actuator, args })
+  assert.equal(frame.result?.data.ok, false, `${actuator} should have failed: ${JSON.stringify(frame)}`)
+  assert.match(frame.result.data.error, /\S/)
+  return frame.result.data.error
+}
+
+// The platform's two routes: the account's workspace, and the upgrade to its relay.
+const trace = process.env.AIDE_TEST_TRACE ? (...parts) => console.error('[trace]', ...parts) : () => {}
+const http = createServer((request, response) => {
+  trace(request.method, request.url)
+  assert.equal(request.headers.authorization, `Bearer ${TOKEN}`)
+  assert.equal(`${request.method} ${request.url}`, 'GET /api/observatory/v2/hermes')
+  response.setHeader('content-type', 'application/json')
+  response.end(JSON.stringify({ provisioning_id: WORKSPACE, player_id: 'ply_1', status: 'ready' }))
+})
+const relay = new WebSocketServer({ server: http, handleProtocols: protocols => (protocols.has('aide.1.0.0') ? 'aide.1.0.0' : false) })
+relay.on('connection', (connection, request) => {
+  assert.equal(request.url, `/api/observatory/v2/workspaces/${WORKSPACE}/aide/1.0.0/frontend`)
+  let bound = false
+  connection.on('message', raw => {
+    const frame = JSON.parse(raw.toString())
+    trace(frame.method ?? (frame.auth ? 'auth' : 'answer'), frame.params?.data?.kind ?? '', frame.params?.data?.sensor ?? '')
+    if (!bound) {
+      // LMMS sends no header: its first frame says whose it is.
+      assert.deepEqual(frame, { auth: { token: TOKEN } })
+      bound = true
+      socket = connection
+      connection.send(JSON.stringify({ binding: { max_message_bytes: 1024 * 1024 } }))
+      connection.send(JSON.stringify({ jsonrpc: '2.0', method: 'aide.presence', params: { present: true } }))
+      return
+    }
+    if (frame.method) {
+      connection.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: answer(frame.method, frame.params, frame.id) }))
+    } else {
+      pending.get(frame.id)?.(frame)
+      pending.delete(frame.id)
+    }
+    arrived()
+  })
+})
+await new Promise(resolve => http.listen(0, '127.0.0.1', resolve))
+const { port } = http.address()
+
+// LMMS, with nothing of the user's: its own configuration, working directory and no devices.
+const home = mkdtempSync(join(tmpdir(), 'lmms-aide-'))
+mkdirSync(join(home, 'work'))
+writeFileSync(join(home, 'lmmsrc.xml'), `<?xml version="1.0"?>
+<!DOCTYPE lmms-config-file>
+<lmms>
+  <app configured="1" nommpz="1" disablebackup="1" openlastproject="0"/>
+  <audioengine audiodev="Dummy" mididev="Dummy"/>
+  <paths workingdir="${join(home, 'work')}/"/>
+  <ui enableautosave="0"/>
+</lmms>
+`)
+const program = spawn(lmms, ['--config', join(home, 'lmmsrc.xml')], {
+  env: {
+    ...process.env, SOFTMAX_API_URL: `http://127.0.0.1:${port}/api`, SOFTMAX_TOKEN: TOKEN, AIDE_COWORLD: '', AIDE_LEAGUE: '',
+  },
+  stdio: ['ignore', 'ignore', 'pipe'],
+})
+let errors = ''
+program.stderr.on('data', chunk => (errors = (errors + chunk).slice(-4000)))
+const exited = new Promise(resolve => program.on('exit', code => resolve(code)))
+function finish(code, message) {
+  console.log(message)
+  program.kill('SIGKILL')
+  rmSync(home, { recursive: true, force: true })
+  process.exit(code)
+}
+const limit = setTimeout(() => finish(1, `FAIL: not done within ${LIMIT_MS / 1000} seconds`), LIMIT_MS)
+let held = false
+exited.then(code => finish(held ? 0 : 1, held ? 'LMMS was quit.' : `FAIL: LMMS exited with ${code} before the script was done\n${errors}`))
+
+const control = (owner, name) => {
+  const found = owner.controls.find(each => each.name === name)
+  assert(found, `no control named ${name} among: ${owner.controls.map(each => each.name).join(', ')}`)
+  return found
+}
+/** The next `project` push after the ones seen so far. */
+const nextProject = () => {
+  const before = seen.sensors.project?.length ?? 0
+  return until('the project again', () => seen.sensors.project?.length > before && seen.sensors.project.at(-1).value)
+}
+
+try {
+  // LMMS says what it is, opens its two sessions and offers what it has.
+  // A first start of a new build can take most of a minute.
+  await until('its guide', () => seen.guide, 90)
+  assert.match(seen.guide, /LMMS/)
+  assert(Buffer.byteLength(seen.guide) <= 32 * 1024, 'the harness takes a guide of at most 32 KiB')
+  const affordances = await until('its sensors and actuators', () => seen.affordances)
+  assert.deepEqual(seen.sessions.map(each => each.source).sort(), ['surface', 'user'])
+  assert.deepEqual(affordances.sensors.map(each => each.name), ['project', 'transport', 'user_action', 'levels', 'library'])
+  const actuators = affordances.actuators.map(each => each.name)
+  for (const name of ['set_control', 'add_track', 'set_notes', 'set_steps', 'add_effect', 'transport', 'undo']) {
+    assert(actuators.includes(name), `no actuator ${name}`)
+  }
+  for (const each of affordances.actuators) assert.match(each.description, /\S/, `${each.name} has no description`)
+
+  const library = (await until('its library', () => seen.sensors.library?.[0])).value
+  assert(library.instruments.some(each => each.plugin === 'tripleoscillator'))
+  assert(library.effects.some(each => each.plugin === 'amplifier'))
+  const first = (await until('the project', () => seen.sensors.project?.[0])).value
+  assert.equal(first.tempo.value, 140)
+  assert.equal(first.mixer[0].master, true)
+
+  // An instrument track, a clip on it, and a melody in the clip.
+  const lead = await actuate('add_track', { type: 'instrument', instrument: 'tripleoscillator', name: 'Lead' })
+  assert.equal(lead.name, 'Lead')
+  assert.equal(lead.instrument, 'tripleoscillator')
+  const clip = await actuate('add_clip', { track: lead.id, start: 0 })
+  assert.equal(clip.kind, 'midi')
+  const notes = [60, 64, 67, 72].map((key, index) => ({ pos: index * 48, len: 48, key, vel: 90 }))
+  const written = await actuate('set_notes', { clip: clip.id, notes })
+  assert.deepEqual(written.notes.map(({ pos, len, key, vel }) => ({ pos, len, key, vel })), notes)
+
+  // A control is one number on a grid: set it, and be refused outside its range.
+  const volume = control(lead, 'Volume')
+  assert.deepEqual([volume.min, volume.max, volume.value], [0, 200, 100])
+  assert.equal((await actuate('set_control', { id: volume.id, value: 80 })).value, 80)
+  assert.match(await refused('set_control', { id: volume.id, value: 500 }), /from 0 to 200/)
+  await actuate('undo')
+
+  // A mixer channel with an effect, and the track sent to it.
+  const channel = await actuate('add_mixer_channel', { name: 'Lead bus' })
+  assert.equal(channel.name, 'Lead bus')
+  assert.equal((await actuate('set_control', { id: control(lead, 'Mixer channel').id, value: channel.index })).value, channel.index)
+  const effect = await actuate('add_effect', { mixer_channel: channel.index, effect: 'amplifier' })
+  assert.equal(effect.plugin, 'amplifier')
+  assert.equal((await actuate('set_control', { id: control(effect, 'Volume').id, value: 150 })).value, 150)
+
+  // A drum row in the pattern editor: four on the floor, as sixteen steps.
+  const kick = await actuate('add_track', { type: 'instrument', instrument: 'kicker', name: 'Kick', in: 'patterns' })
+  const steps = Array.from({ length: 16 }, (_, step) => step % 4 === 0)
+  const row = await actuate('set_steps', { clip: kick.clips[0].id, steps })
+  assert.deepEqual(row.notes.map(note => note.pos), [0, 48, 96, 144])
+
+  // Several actions in one request, then playback seen through the transport sensor.
+  const batch = await act({ kind: 'actuate', actions: [
+    { actuator: 'set_control', args: { id: first.tempo.id, value: 128 } },
+    { actuator: 'transport', args: { action: 'play' } },
+  ] })
+  assert.equal(batch.result.data.ok, true, JSON.stringify(batch))
+  assert.equal(batch.result.data.results.length, 2)
+  await until('that it plays', () => seen.sensors.transport?.some(each => each.value.playing && each.value.position > 0))
+  await actuate('configure_sensor', { sensor: 'levels', enabled: true })
+  await until('its levels', () => seen.sensors.levels?.at(-1)?.value.channels.length === 2)
+  assert.equal((await actuate('transport', { action: 'stop' })).playing, false)
+
+  // What LMMS refuses, and how.
+  assert.match(await refused('no_such_actuator'), /no actuator/)
+  assert.match(await refused('new_project'), /unsaved changes/)
+  const wrongKind = await act({ kind: 'display_view', view: {} })
+  assert.equal(wrongKind.error?.code, -32602, JSON.stringify(wrongKind))
+
+  // The project LMMS pushes afterwards is the one that was built.
+  await actuate('rename', { id: lead.id, name: 'Lead synth' })
+  const project = await until('the built project', () => {
+    const latest = seen.sensors.project.at(-1).value
+    return latest.tracks.some(each => each.name === 'Lead synth') && !latest.transport.playing && latest
+  })
+  // A track of the pattern editor needs a pattern, which the song holds as a pattern track.
+  assert(project.patterns.count >= 1 && project.tracks.some(each => each.type === 'pattern'))
+  const built = project.tracks.find(each => each.id === lead.id)
+  assert.equal(control(built, 'Volume').value, 100, 'the undo put the volume back')
+  assert.equal(built.mixer_channel, channel.index)
+  assert.equal(built.clips[0].notes.length, 4)
+  assert.equal(project.tempo.value, 128)
+  assert.equal(project.mixer[channel.index].effects[0].plugin, 'amplifier')
+  assert.equal(project.patterns.tracks.find(each => each.id === kick.id).clips[0].note_count, 4)
+  // The cogent's own actions are not told back to it as the user's.
+  assert.equal(seen.sensors.user_action, undefined)
+  assert(Buffer.byteLength(JSON.stringify(project)) < 1024 * 1024)
+
+  clearTimeout(limit)
+  const verdict = `PASS scripted cogent: ${affordances.actuators.length} actuators, ${affordances.sensors.length} sensors, ` +
+    `${seen.sensors.project.length} project pushes of ${Buffer.byteLength(JSON.stringify(project))} bytes`
+  if (process.env.AIDE_TEST_HOLD) {
+    console.log(`${verdict}\nHolding: LMMS stays open, the chat is answered and the user's actions are printed. Quit LMMS to end.`)
+    held = true
+  } else {
+    finish(0, verdict)
+  }
+} catch (error) {
+  finish(1, `FAIL: ${error.stack}\n--- LMMS said ---\n${errors}`)
+}

@@ -117,6 +117,7 @@ OPTION(BUNDLE_QT_TRANSLATIONS	"Install Qt translation files for LMMS" OFF)
 option(WANT_DEBUG_CPACK "Show detailed logs for packaging commands" OFF)
 option(WANT_CPACK_TARBALL "Request CPack to create a tarball instead of an installer" OFF)
 option(WANT_QT6 "Build with experimental Qt6 support" OFF)
+option(WANT_AIDE "Connect to the user's Softmax cogent (needs Qt Network and Qt WebSockets)" ON)
 
 
 # Set the target microarchitecture
@@ -300,6 +301,19 @@ set(QT_LIBRARIES
 	Qt${QT_VERSION_MAJOR}::Xml
 	Qt${QT_VERSION_MAJOR}::Svg
 )
+
+# The AIDE surface: the link to the user's cogent, from softmax-universe/aide-sdk.
+IF(WANT_AIDE)
+	find_package(Qt${QT_VERSION_MAJOR} COMPONENTS Network WebSockets QUIET)
+	IF(Qt${QT_VERSION_MAJOR}WebSockets_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/src/3rdparty/aide-sdk/qt/CMakeLists.txt")
+		SET(LMMS_HAVE_AIDE TRUE)
+		SET(STATUS_AIDE "OK")
+	ELSE()
+		SET(STATUS_AIDE "not found, please install Qt WebSockets and fetch the aide-sdk submodule")
+	ENDIF()
+ELSE()
+	SET(STATUS_AIDE "not built as requested")
+ENDIF()
 
 IF(LMMS_BUILD_LINUX AND WANT_VST AND NOT WANT_QT6)
     FIND_PACKAGE(Qt5 COMPONENTS X11Extras REQUIRED)
@@ -919,6 +933,7 @@ MESSAGE(
 "* Sid instrument              : ${STATUS_SID}\n"
 "* Stk Mallets                 : ${STATUS_STK}\n"
 "* VST plugin host             : ${STATUS_VST}\n"
+"* Softmax cogent (AIDE)       : ${STATUS_AIDE}\n"
 "  * 32-bit Windows host       : ${STATUS_VST_32}\n"
 "  * 64-bit Windows host       : ${STATUS_VST_64}\n"
 "* CALF LADSPA plugins         : ${STATUS_CALF}\n"
