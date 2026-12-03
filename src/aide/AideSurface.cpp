@@ -24,6 +24,8 @@
 
 #include "AideSurface.h"
 
+#include <exception>
+
 #include <QDateTime>
 #include <QUuid>
 
@@ -253,8 +255,18 @@ AideOutcome AideSurface::actuate(const QString& name, const QJsonObject& args)
 	{
 		return AideOutcome::failed(QString("LMMS has no actuator named %1. The `affordances` event lists them.").arg(name));
 	}
+	// Nothing a cogent asks for may take LMMS down: what an actuator throws is
+	// its failure, told to the cogent.
 	++m_acting;
-	const AideOutcome outcome = actuator->act(args);
+	AideOutcome outcome;
+	try
+	{
+		outcome = actuator->act(args);
+	}
+	catch (const std::exception& error)
+	{
+		outcome = AideOutcome::failed(QString("LMMS could not do that: %1").arg(QString::fromLocal8Bit(error.what())));
+	}
 	--m_acting;
 	return outcome;
 }
@@ -300,7 +312,7 @@ QJsonObject AideSurface::act(const QJsonObject& data, QString* rejected)
 	{
 		return reject("An action names its `actuator`, or lists `actions`.");
 	}
-	emit acted();
+	emit acted(data, answer);
 	return answer;
 }
 

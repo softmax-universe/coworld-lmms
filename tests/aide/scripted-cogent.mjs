@@ -136,7 +136,9 @@ function act(data) {
   })
 }
 /** One actuator, expected to work: resolves with its result. */
+const called = new Set()
 async function actuate(actuator, args = {}) {
+  called.add(actuator)
   const frame = await act({ kind: 'actuate', actuator, args })
   assert(frame.result, `${actuator} was answered with an error: ${JSON.stringify(frame.error)}`)
   inContract('surface_actResult', frame.result)
@@ -284,6 +286,7 @@ try {
   assert.deepEqual(row.notes.map(note => note.pos), [0, 48, 96, 144])
 
   // Several actions in one request, then playback seen through the transport sensor.
+  called.add('transport')
   const batch = await act({ kind: 'actuate', actions: [
     { actuator: 'set_control', args: { id: first.tempo.id, value: 128 } },
     { actuator: 'transport', args: { action: 'play' } },
@@ -319,6 +322,92 @@ try {
   // The cogent's own actions are not told back to it as the user's.
   assert.equal(seen.sensors.user_action, undefined)
   assert(Buffer.byteLength(JSON.stringify(project)) < 1024 * 1024)
+
+  // The rest of the actuators, each once and each checked in its answer.
+
+  // A sample from the library, by the name the library gives it, on a row of the pattern editor.
+  const sample = library.samples.find(each => /hihat_closed/.test(each)) ?? library.samples[0]
+  assert(sample, 'the library lists no samples')
+  const hat = await actuate('add_track', { type: 'instrument', name: 'Hat', in: 'patterns' })
+  const hatLoaded = await actuate('load_file', { target: hat.id, file: sample })
+  assert.equal(hatLoaded.instrument, 'audiofileprocessor')
+  assert(hatLoaded.file.endsWith(sample), `the track plays ${hatLoaded.file}`)
+  assert.match(await refused('load_file', { target: hat.id, file: 'no/such/sample.ogg' }), /no file/)
+  assert.equal((await actuate('load_instrument', { track: hat.id, instrument: 'kicker' })).instrument, 'kicker')
+
+  // Two controls at once.
+  const [hatVolume, hatPanning] = [control(hatLoaded, 'Volume'), control(hatLoaded, 'Panning')]
+  const both = await actuate('set_controls', { controls: [{ id: hatVolume.id, value: 70 }, { id: hatPanning.id, value: 30 }] })
+  assert.deepEqual(both.map(each => each.value), [70, 30])
+
+  // A copy of a track, and its removal.
+  const copy = await actuate('clone_track', { id: lead.id })
+  assert.notEqual(copy.id, lead.id)
+  assert.equal(copy.clips[0].notes.length, 4)
+  await actuate('remove_track', { id: copy.id })
+
+  // A clip moved, stretched and muted; then removed.
+  const second = await actuate('add_clip', { track: lead.id, start: 192 })
+  const moved = await actuate('set_clip', { id: second.id, start: 384, length: 384, muted: true })
+  assert.deepEqual([moved.start, moved.length, moved.muted], [384, 384, true])
+  await actuate('remove_clip', { id: second.id })
+
+  // An automation clip that moves the lead's volume over a bar.
+  const lane = await actuate('add_track', { type: 'automation', name: 'Fade' })
+  const curve = await actuate('add_clip', { track: lane.id, start: 0 })
+  assert.equal(curve.kind, 'automation')
+  const drawn = await actuate('set_automation', { clip: curve.id, control: volume.id,
+    points: [{ pos: 0, value: 40 }, { pos: 192, value: 120 }] })
+  assert.deepEqual(drawn.points.map(({ pos, value }) => [pos, value]), [[0, 40], [192, 120]])
+
+  // The mixer: a second channel, a send between the two, the effects' order.
+  const second_channel = await actuate('add_mixer_channel', { name: 'Reverb' })
+  assert.equal((await actuate('rename_mixer_channel', { index: second_channel.index, name: 'Room' })).name, 'Room')
+  await actuate('set_send', { from: channel.index, to: second_channel.index, amount: 0.5 })
+  const later = await actuate('add_effect', { mixer_channel: channel.index, effect: 'amplifier' })
+  await actuate('move_effect', { id: later.id, direction: 'earlier' })
+  const mixed = await until('the mixer as it was built', () => {
+    const latest = seen.sensors.project.at(-1).value
+    const sending = latest.mixer[channel.index]
+    return sending?.effects.length === 2 && sending.effects[0].id === later.id && latest
+  })
+  assert.equal(mixed.mixer[second_channel.index].name, 'Room')
+  const send = mixed.mixer[channel.index].sends.find(each => each.to === second_channel.index)
+  assert(send && Math.abs(send.amount.value - 0.5) < 0.01, JSON.stringify(mixed.mixer[channel.index].sends))
+  await actuate('remove_effect', { id: later.id })
+  await actuate('set_send', { from: channel.index, to: second_channel.index, remove: true })
+  await actuate('remove_mixer_channel', { index: second_channel.index })
+
+  // Undo and redo of one change. (The volume is the automation clip's now, so another control.)
+  const panning = control(lead, 'Panning')
+  const panningOf = project => control(project.tracks.find(each => each.id === lead.id), 'Panning').value
+  await actuate('set_control', { id: panning.id, value: -40 })
+  await until('the panning set', () => panningOf(seen.sensors.project.at(-1).value) === -40)
+  await actuate('undo')
+  await until('the panning undone', () => panningOf(seen.sensors.project.at(-1).value) === 0)
+  await actuate('redo')
+  await until('the panning redone', () => panningOf(seen.sensors.project.at(-1).value) === -40)
+
+  // The project saved to a file, a new one started, and the saved one opened again.
+  const saved = join(home, 'work', 'built.mmp')
+  assert.equal((await actuate('save_project', { file: saved })).file, saved)
+  await actuate('new_project')
+  await until('the new project', () => {
+    const latest = seen.sensors.project.at(-1).value
+    return latest.file === '' && !latest.tracks.some(each => each.name === 'Lead synth')
+  })
+  const opened = await actuate('open_project', { file: saved })
+  assert.equal(opened.file, saved)
+  const reopened = await until('the opened project', () => {
+    const latest = seen.sensors.project.at(-1).value
+    return latest.file === saved && latest.tracks.some(each => each.name === 'Lead synth') && latest
+  })
+  assert.equal(reopened.tempo.value, 128)
+  assert.equal(reopened.tracks.find(each => each.name === 'Lead synth').clips[0].notes.length, 4)
+  assert.match(await refused('open_project', { file: join(home, 'work', 'none.mmp') }), /no file/)
+
+  // Nothing LMMS offers is left untried.
+  assert.deepEqual([...called].sort(), [...actuators].sort())
 
   clearTimeout(limit)
   const verdict = `PASS scripted cogent: ${affordances.actuators.length} actuators, ${affordances.sensors.length} sensors, ` +

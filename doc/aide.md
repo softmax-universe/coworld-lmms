@@ -104,7 +104,7 @@ action that is not an `actuate` is answered with a JSON-RPC error.
 
 | Sensor | Reports | When |
 | --- | --- | --- |
-| `project` | The whole project: tempo, time signature, every track with its instrument, controls, effects and clips (notes, samples, automation points), the pattern editor, the mixer with sends and effects. | On connection and after any change, at most every 1.5 s. |
+| `project` | The whole project: tempo, time signature, every track with its instrument, the file a sample instrument plays, controls, effects and clips (notes, samples, automation points), the pattern editor, the mixer with sends and effects. | On connection and after any change, at most every 1.5 s. |
 | `user_action` | The user's edits as `{change, object, before}`. | In batches, at most once a second. |
 | `transport` | Playing or not, mode, position in ticks. | On start, stop and jump, and once a second while playing. |
 | `levels` | Peak level of each mixer channel. Off until `configure_sensor` turns it on. | Once a second while playing. |
@@ -165,9 +165,10 @@ cmake --build build && ./build/tests/AideSurfaceTest
 
 `tests/aide/scripted-cogent.mjs` starts a real LMMS against a stand-in for Softmax and a workspace's relay, and
 plays a cogent's policy: it takes the sensors' pushes and builds a short piece through the actuators, checking
-each answer and the project LMMS pushes afterwards. Every frame LMMS sends is checked against the AIDE contract
-softmax.com publishes, fetched at the start. It needs Node 24 and the network, runs for about fifteen seconds
-with a two-minute limit, and touches nothing of the user's.
+each answer and the project LMMS pushes afterwards. It calls every actuator LMMS offers, and fails if one is
+left out. Every frame LMMS sends is checked against the AIDE contract softmax.com publishes, fetched at the
+start. It needs Node 24 and the network, runs for about half a minute with a two-minute limit, and touches
+nothing of the user's.
 
 ```sh
 cd tests/aide && npm ci
@@ -176,6 +177,63 @@ QT_QPA_PLATFORM=offscreen node scripted-cogent.mjs ../../build/lmms
 
 With `AIDE_TEST_HOLD=1` and a display, LMMS stays open afterwards with a chat that answers and the user's
 actions printed, to try the surface by hand.
+
+### With a real cogent
+
+`tests/aide/live-cogent.py` runs a session with a real cogent. `build/tests/AideLiveSession` is LMMS without
+its window: the engine, a new project and the surface, with a script in the user's place. The script chats
+with the cogent through it, sets a short suite of tasks, and checks each one in the project. A task is one
+message that states its time limit, and it is done when its check holds or at the limit. What the cogent says
+is never the check.
+
+```sh
+SOFTMAX_TOKEN=... tests/aide/live-cogent.py build
+```
+
+It takes the token of a Softmax user whose workspace is running, and only from `SOFTMAX_TOKEN`, so it does not
+reach your own cogent by accident. Use a test account.
+
+| Task | The user says | Done when |
+| --- | --- | --- |
+| `setup` | Set yourself up to see and change this project, and use a decision model for numbers on a grid. | LMMS's events are accepted. |
+| `kick` | Tempo 124, the Kicker on every quarter note. | The tempo is 124 and a pattern row has steps 1, 5, 9, 13. |
+| `hat` | Add a closed hi-hat from the library on the off-beats. | Another row has steps 3, 7, 11, 15. |
+| `mix` | The kick is too loud: down by about a third. Pan the hat a little right. | The kick's volume is 55 to 80 and the hat's panning 5 to 50. |
+| `user-change` | (The script turns the master volume to 35.) I changed one setting; say which and put it back. | The master volume is 100. |
+
+#### What a fresh cogent did, on 2026-12-03
+
+One run, with a new test account on softmax.com, so a cogent that had never seen LMMS:
+
+| Task | Result | Time | Actions |
+| --- | --- | --- | --- |
+| `setup` | passed | 47 s until the first event was accepted | |
+| `kick` | passed | 45 s | `set_control` (tempo), `set_steps` |
+| `hat` | passed on the second run, after a fix here | | `add_track`, `set_steps`, `load_file` |
+| `mix` | passed | 15 s | `set_control` twice: volume 66.7, panning 25 |
+| `user-change` | passed | 15 s | `set_control` (master volume back to 100) |
+
+- **What it built.** Two policies, 201 lines of Python: an `on: surface.event` policy that keeps each sensor's
+  latest value in its data directory, and a daemon that takes requests the agent publishes as files and sends
+  them with `aide act`. It needed the daemon because only a policy can act.
+- **Decision models.** A request may hold a number as `{"$grid": {control, min, max, step, current, ask}}`, and
+  the daemon asks a small model (`aide complete --model`, Claude Haiku 4.5) for that one number. Its own log
+  shows the model chose 66.7 for "down by about a third" from 100, and 25 for "a little to the right". The
+  range and step came from the control as the `project` sensor describes it.
+- **The user's action.** It named the master volume and its old value, with no hint from the user.
+- **Two defects it found here.** The first `hat` attempt crashed LMMS: `load_file` handed the sample loader
+  LMMS's own name for a library file (`data:/samples/...`), which only Qt's file classes understand. That is
+  fixed, an actuator that throws now fails instead of taking LMMS down, and the scripted test, which had
+  called 11 of the 28 actuators, calls them all. Doing that found that `remove_track` crashed LMMS with its
+  window open.
+- **After the crash**, with LMMS restarted on a new project, the cogent applied the tempo, the kick and the
+  hat again by itself before it was asked, with the new project's ids.
+
+## Known limits
+
+- Undoing a change to a control that an automation clip moves gives the control a new id, and LMMS cannot redo
+  that change. LMMS's own undo does this; the next `project` push has the new id.
+- Playback in `AideLiveSession` has not been tried, so the live suite sets no task that plays.
 
 ## Not built yet
 

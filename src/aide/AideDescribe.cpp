@@ -26,6 +26,9 @@
 
 #include <QDir>
 #include <QDirIterator>
+#include <QDomDocument>
+#include <QFileInfo>
+#include <QSet>
 #include <cmath>
 
 #include "AudioBusHandle.h"
@@ -255,7 +258,17 @@ QJsonObject describeTrack(Track* track, AideDetail detail)
 	{
 		if (instrument->instrument())
 		{
-			described.insert("instrument", QString(instrument->instrument()->descriptor()->name));
+			const QString plugin = instrument->instrument()->descriptor()->name;
+			described.insert("instrument", plugin);
+			// The file an instrument plays is not a control. The instruments that
+			// play one keep it in their settings as `src`.
+			static const QSet<QString> playsAFile{"audiofileprocessor", "slicert", "patman", "gigplayer", "sf2player"};
+			if (playsAFile.contains(plugin))
+			{
+				QDomDocument document;
+				QDomElement parent = document.createElement("instrument");
+				described.insert("file", instrument->instrument()->saveState(document, parent).attribute("src"));
+			}
 		}
 		described.insert("mixer_channel", instrument->mixerChannelModel()->value());
 		if (detail < AideDetail::Outline)
@@ -392,10 +405,12 @@ QJsonObject describeLibrary()
 	const QStringList audio{"*.wav", "*.ogg", "*.flac", "*.ds", "*.mp3", "*.aiff", "*.aif"};
 	listFiles(ConfigManager::inst()->factorySamplesDir(), audio, samples, 2000);
 	listFiles(ConfigManager::inst()->factoryPresetsDir(), {"*.xpf", "*.xml", "*.xiz"}, presets, 2000);
+	// The folders as real paths: LMMS's own name for its data is a Qt search path.
+	const auto folder = [](const QString& path) { return QFileInfo(path).canonicalFilePath(); };
 	return {{"instruments", instruments}, {"effects", effects},
-		{"samples_dir", ConfigManager::inst()->factorySamplesDir()}, {"samples", samples},
-		{"presets_dir", ConfigManager::inst()->factoryPresetsDir()}, {"presets", presets},
-		{"user_samples_dir", ConfigManager::inst()->userSamplesDir()}};
+		{"samples_dir", folder(ConfigManager::inst()->factorySamplesDir())}, {"samples", samples},
+		{"presets_dir", folder(ConfigManager::inst()->factoryPresetsDir())}, {"presets", presets},
+		{"user_samples_dir", folder(ConfigManager::inst()->userSamplesDir())}};
 }
 
 QJsonObject describeObject(JournallingObject* object)

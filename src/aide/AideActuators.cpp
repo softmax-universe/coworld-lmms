@@ -48,6 +48,10 @@
 #include "SampleClip.h"
 #include "SampleTrack.h"
 #include "Song.h"
+#include "TrackView.h"
+#include "TrackContainerView.h"
+#include "SongEditor.h"
+#include "PatternEditor.h"
 
 namespace lmms
 {
@@ -97,15 +101,26 @@ struct ModelChange
 };
 
 // A file as given, or under the samples or presets that came with LMMS.
+// The file's real path, or nothing when there is no such file. LMMS names
+// its own data with a Qt search path (`data:/samples/`), which Qt's file
+// classes follow and the sample loader's do not.
 QString resolved(const QString& file)
 {
-	if (QFileInfo(file).isAbsolute()) { return file; }
-	for (const QString& root : {ConfigManager::inst()->factorySamplesDir(), ConfigManager::inst()->factoryPresetsDir(),
-		ConfigManager::inst()->userSamplesDir()})
+	QStringList candidates{file};
+	if (QFileInfo(file).isRelative())
 	{
-		if (QFileInfo::exists(root + file)) { return root + file; }
+		for (const QString& root : {ConfigManager::inst()->factorySamplesDir(), ConfigManager::inst()->factoryPresetsDir(),
+			ConfigManager::inst()->userSamplesDir()})
+		{
+			candidates.append(root + file);
+		}
 	}
-	return file;
+	for (const QString& candidate : candidates)
+	{
+		const QFileInfo info(candidate);
+		if (info.isFile()) { return info.canonicalFilePath(); }
+	}
+	return {};
 }
 
 bool hasInstrument(const QString& plugin)
@@ -155,6 +170,32 @@ EffectChain* chainOf(Args args, AideOutcome& error)
 	}
 	auto* track = find<InstrumentTrack>(args, "track", "an instrument track", error);
 	return track ? track->audioBusHandle()->effects() : nullptr;
+}
+
+// Removes a track as the window does: its row first, then the track. A row
+// that outlives its track reads the track while it closes.
+void removeTrack(Track* track)
+{
+	if (gui::getGUI())
+	{
+		gui::TrackContainerView* containers[] = {
+			gui::getGUI()->songEditor() ? gui::getGUI()->songEditor()->m_editor : nullptr,
+			gui::getGUI()->patternEditor() ? gui::getGUI()->patternEditor()->m_editor : nullptr};
+		for (gui::TrackContainerView* container : containers)
+		{
+			if (!container) { continue; }
+			for (gui::TrackView* view : container->trackViews())
+			{
+				if (view->getTrack() == track)
+				{
+					container->deleteTrackView(view);
+					return;
+				}
+			}
+		}
+	}
+	const ModelChange change;
+	delete track;
 }
 
 void refreshMixerView()
@@ -308,8 +349,7 @@ void registerAideActuators(AideSurface& surface)
 			auto* track = find<Track>(args, "id", "a track", error);
 			if (!track) { return error; }
 			track->trackContainer()->addJournalCheckPoint();
-			const ModelChange change;
-			delete track;
+			removeTrack(track);
 			return AideOutcome::done();
 		});
 
@@ -366,7 +406,7 @@ void registerAideActuators(AideSurface& surface)
 		{{"target", id("An instrument track's id, or a sample clip's.")}, {"file", text("The file's path.")}},
 		[](Args args) {
 			const QString file = resolved(args.value("file").toString());
-			if (!QFileInfo::exists(file)) { return failed(QString("There is no file %1.").arg(args.value("file").toString())); }
+			if (file.isEmpty()) { return failed(QString("There is no file %1.").arg(args.value("file").toString())); }
 			JournallingObject* target = aide::objectOf(args.value("target"));
 			if (auto* clip = dynamic_cast<SampleClip*>(target))
 			{
@@ -538,7 +578,7 @@ void registerAideActuators(AideSurface& surface)
 			if (index < 0 || index >= Engine::mixer()->numChannels()) { return failed("The mixer has no such channel."); }
 			Engine::mixer()->mixerChannel(index)->m_name = args.value("name").toString();
 			refreshMixerView();
-			return AideOutcome::done();
+			return AideOutcome::done(aide::describeMixer(AideDetail::Outline).at(index));
 		});
 
 	surface.registerActuator("set_send",

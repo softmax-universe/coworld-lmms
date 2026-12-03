@@ -133,8 +133,8 @@ public:
 	bool connected() const;
 
 signals:
-	//! A `surface.act` was applied: what the sensors report may have changed.
-	void acted();
+	//! A `surface.act` was applied, with this answer: what the sensors report may have changed.
+	void acted(const QJsonObject& action, const QJsonObject& answer);
 	void statusChanged(const QString& status);
 	//! A message of the chat with the cogent, oldest first. `role` is `user` or `assistant`.
 	void chatMessage(const QString& role, const QString& name, const QString& text);
