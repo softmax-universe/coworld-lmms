@@ -722,6 +722,8 @@ void InstrumentTrackWindow::adjustTabSize(QWidget *w)
 	// "-1" :
 	// in "TabWidget::addTab", under "Position tab's window", the widget is
 	// moved up by 1 pixel
+	// A track that has no instrument yet has no plugin tab.
+	if (!w) { return; }
 	w->resize(width() - 4, height() - 180);
 	w->update();
 }

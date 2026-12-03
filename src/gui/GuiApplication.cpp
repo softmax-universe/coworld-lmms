@@ -203,6 +203,7 @@ GuiApplication::GuiApplication()
 		displayInitProgress(tr("Connecting to your cogent"));
 		auto* surface = new AideSurface(this);
 		registerAideSensors(*surface);
+		registerAideView(*surface);
 		registerAideActuators(*surface);
 		m_aideChatView = new AideChatView(surface);
 		connect(m_aideChatView, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));

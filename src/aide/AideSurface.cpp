@@ -213,7 +213,9 @@ void AideSurface::registerPulledSensor(const QString& name, const QString& descr
 void AideSurface::sensorChanged(const QString& name)
 {
 	const auto sensor = m_sensors.find(name);
-	if (sensor != m_sensors.end() && sensor->read) { sensor->dirty = true; }
+	if (sensor == m_sensors.end() || !sensor->read) { return; }
+	sensor->dirty = true;
+	emit sensorDue(name);
 }
 
 void AideSurface::sensorEvent(const QString& name, const QJsonObject& event)

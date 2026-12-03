@@ -229,7 +229,7 @@ writeFileSync(join(home, 'lmmsrc.xml'), `<?xml version="1.0"?>
 <!DOCTYPE lmms-config-file>
 <lmms>
   <app configured="1" nommpz="1" disablebackup="1" openlastproject="0"/>
-  <audioengine audiodev="Dummy" mididev="Dummy"/>
+  <audioengine audiodev="Dummy (no sound output)" mididev="Dummy (no MIDI support)"/>
   <paths workingdir="${join(home, 'work')}/"/>
   <ui enableautosave="0"/>
 </lmms>
@@ -272,7 +272,7 @@ try {
   assert(Buffer.byteLength(seen.guide) <= 32 * 1024, 'the harness takes a guide of at most 32 KiB')
   const affordances = await until('its sensors and actuators', () => seen.affordances)
   assert.deepEqual(seen.sessions.map(each => each.source).sort(), ['surface', 'user'])
-  assert.deepEqual(affordances.sensors.map(each => each.name), ['project', 'transport', 'user_action', 'levels', 'library', 'audio'])
+  assert.deepEqual(affordances.sensors.map(each => each.name), ['project', 'transport', 'user_action', 'levels', 'library', 'audio', 'view'])
   // Which sensors come by themselves, which can be asked for, and with what arguments.
   const offered = Object.fromEntries(affordances.sensors.map(each => [each.name, each]))
   assert.deepEqual(Object.keys(offered.project.args).sort(), ['bars', 'clip', 'detail', 'mixer_channel', 'track'])
@@ -288,12 +288,20 @@ try {
   const library = (await until('its library', () => seen.sensors.library?.[0])).value
   assert(library.instruments.some(each => each.plugin === 'tripleoscillator'))
   assert(library.effects.some(each => each.plugin === 'amplifier'))
-  const first = (await until('the project', () => seen.sensors.project?.[0])).value
+  // LMMS connects while it starts: the project is pushed again once the new project's tracks are in it.
+  const first = (await until('the project', () => seen.sensors.project?.find(each => each.value.tracks.length))).value
   assert.equal(first.tempo.value, 140)
   assert.equal(first.mixer[0].master, true)
   // The push is an outline; the rest is there when it is asked for.
   assert.equal(first.detail, 'outline')
   assert(first.tracks.every(each => !('controls' in each) && !('clips' in each)), 'the pushed project is an outline')
+  // What the user has in front of them: a new project opens on the song editor, with nothing selected.
+  // LMMS connects while it starts, so the first push may come before its window is up: the next one has it.
+  const view = (await until('the view', () => seen.sensors.view?.find(each => each.value.windows.length))).value
+  assert.equal(view.windows[0].window, 'song_editor')
+  assert(!view.windows.some(each => each.window === 'piano_roll'), 'the piano roll starts closed')
+  assert.deepEqual([view.song_editor.bars[0], view.song_editor.selected_clip_count], [1, 0])
+  assert.deepEqual((await pull('view')).windows, view.windows)
   const whole = await pull('project')
   assert.equal(whole.detail, 'everything')
   assert.deepEqual(whole.tracks.map(each => each.id), first.tracks.map(each => each.id))
