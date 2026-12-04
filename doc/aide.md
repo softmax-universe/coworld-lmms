@@ -91,7 +91,8 @@ Events, in `data`:
 {"kind": "affordances", "app": "lmms",
  "sensors": [{"name", "description", "reports", "enabled", "min_interval_ms", "pull", "args"}],
  "actuators": [{"name", "description", "params"}]}
-{"kind": "sensor", "sensor": "project", "seq": 3, "value": {}}
+{"kind": "sensor", "sensor": "project", "seq": 3, "reports": "state", "value": {}}
+{"kind": "sensor", "sensor": "user_action", "seq": 7, "reports": "events", "value": {"events": [{}]}}
 ```
 
 `affordances` is both lists, sent once per connection and again when the workspace's backend returns. An
@@ -133,12 +134,12 @@ as `transport`, is pulled for what it would push. Bars are counted from 1, as LM
 
 | Sensor | Reports | When |
 | --- | --- | --- |
-| `project` | Pushed as an outline: tempo, time signature, every track with its id, name, instrument and number of clips, the pattern editor's tracks, the mixer's channels with volume, mute, solo and sends. | On connection and after any change, at most every 1.5 s. |
+| `project` | Pushed as an outline: tempo, time signature, every track with its id, name, instrument and number of clips, the pattern editor's tracks, the mixer's channels with volume, mute, solo and sends. | On connection and after any change, at most four times a second. |
 | `project`, pulled | The rest: the controls of tracks, instruments and effects, and clips with their notes, samples and automation points. `track`, `clip` or `mixer_channel` asks for that one thing, `bars` for what lies in a range of bars, `detail` for less (`everything`, `no_notes`, `no_controls`, `outline`). Without arguments: the whole project. | When asked. |
 | `audio` | Some bars of one mixer channel, or of the master, rendered off-line: Ogg Vorbis (or WAV) as base64, with the peak and RMS level of each side. At most 60 seconds and 700,000 bytes. Refused while LMMS plays. | When asked. Never pushed. |
-| `user_action` | The user's edits as `{change, object, before}`. | In batches, at most once a second. |
+| `user_action` | The user's edits as `{change, object, before}`. An object the user is still changing, such as a knob they hold or a clip they drag, is told again each time it has changed. | In batches, at most four times a second. |
 | `transport` | Playing or not, mode, position in ticks. | On start, stop and jump, and once a second while playing. |
-| `levels` | Peak level of each mixer channel. Off until `configure_sensor` turns it on. | Once a second while playing. |
+| `levels` | Peak level of each mixer channel. Off until `configure_sensor` turns it on. | Once a second while playing, or as often as four times a second when `configure_sensor` says so. |
 | `library` | Instrument and effect plugins, and the samples and presets that came with LMMS. | Once per connection. |
 | `view` | What the user has in front of them: the open windows with the front one first, and what each open editor shows. | Each time it changes, at most four times a second. |
 
@@ -218,14 +219,17 @@ LMMS is a large, deep surface, so it finds the edges of the current contract.
   bytes.
 - **A pull can take seconds.** A render is answered when it is done, inside the relay's 30 seconds for a
   request. The registry's reader takes a callback for that, and answers only on the connection that asked.
-- **An event costs a policy run.** A push is cheap for LMMS: one message, and never a second one of the same
-  sensor before the first is answered. It is not cheap for the cogent. In the harness each `surface.event`
-  starts the coworld's policy once, in a sandbox of its own, and the answer does not wait for that run, so
-  nothing slows the surface down when runs pile up. A policy that drops an event has still been started for
-  it. `view` reports up to four times a second all the same, because what the user is looking at is only
-  worth knowing while it is true, and `configure_sensor` slows it. The other sensors keep to about one event
-  a second. With a way for one running policy to take the events as a stream, all of them could report as
-  often as they change.
+- **Pushed as often as it changes.** A push is cheap for LMMS: one message, and never a second one of the same
+  sensor before the first is answered. So every sensor reports when it changes, at most four times a second.
+  The position of the playback is the one exception: it moves all the time, and is told once a second.
+  Receiving them cheaply is the cogent's part. In the harness, a policy with `on: "surface.event"` alone is
+  started once for each event, in a sandbox of its own, which is too costly for this. A daemon with
+  `on: "surface.event"` is one program that reads each event as a line, and drops what it does not want. The
+  guide tells the cogent so, and `configure_sensor` slows a sensor or turns it off at the source.
+- **A push says what its sensor reports.** `reports` is `state` or `events` on every push, as in the list of
+  sensors. The harness keeps only the newest waiting push of a state when the cogent's program reads slower
+  than they arrive, and keeps every batch of events: the user's edits are events, and none may be lost that
+  way.
 - **An agent cannot act or pull directly.** Only a policy can send `surface.act` (`aide act`) and
   `surface.pull` (`aide pull`). The chat's agent has to work through a policy to change or read the project.
 - **A list that changes.** The lists are pushed once, but they are not fixed: the library differs between
@@ -263,8 +267,8 @@ cd tests/aide && npm ci
 QT_QPA_PLATFORM=offscreen node scripted-cogent.mjs ../../build/lmms
 ```
 
-The contract must define `surface.pull`. Until the published one does, `AIDE_CONTRACT=/path/to/asyncapi.json`
-names one that does, such as the file in a checkout of the monorepo. No copy is kept here.
+`AIDE_CONTRACT=/path/to/asyncapi.json` names a contract to check against in place of the published one, such
+as the file in a checkout of the monorepo. No copy is kept here.
 
 With `AIDE_TEST_HOLD=1` and a display, LMMS stays open afterwards with a chat that answers and the user's
 actions printed, to try the surface by hand.
