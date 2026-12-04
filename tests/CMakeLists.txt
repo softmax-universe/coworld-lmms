@@ -15,7 +15,7 @@ set(LMMS_TESTS
 )
 
 if(LMMS_HAVE_AIDE)
-	list(APPEND LMMS_TESTS src/aide/AideSurfaceTest.cpp)
+	list(APPEND LMMS_TESTS src/aide/AideSurfaceTest.cpp src/aide/AideViewTest.cpp)
 endif()
 
 foreach(LMMS_TEST_SRC IN LISTS LMMS_TESTS)
@@ -44,6 +44,11 @@ if(LMMS_HAVE_AIDE)
 	# The surface's test hears an instrument play, so it needs that plugin built and found.
 	add_dependencies(AideSurfaceTest tripleoscillator)
 	target_compile_definitions(AideSurfaceTest PRIVATE AIDE_TEST_PLUGIN_DIR="${CMAKE_BINARY_DIR}/plugins")
+
+	# The view's test starts LMMS's whole window, on no screen, with this tree's themes and samples.
+	add_dependencies(AideViewTest tripleoscillator)
+	target_compile_definitions(AideViewTest PRIVATE AIDE_TEST_PLUGIN_DIR="${CMAKE_BINARY_DIR}/plugins"
+		AIDE_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/data/")
 
 	add_executable(AideLiveSession src/aide/AideLiveSession.cpp)
 	target_include_directories(AideLiveSession PRIVATE $<TARGET_PROPERTY:lmmsobjs,INCLUDE_DIRECTORIES>)

@@ -154,6 +154,8 @@ public:
 	bool connected() const;
 
 signals:
+	//! A sensor that reports a state has a new one to push.
+	void sensorDue(const QString& name);
 	//! A `surface.act` was applied, with this answer: what the sensors report may have changed.
 	void acted(const QJsonObject& action, const QJsonObject& answer);
 	//! A `surface.pull` was answered with this reading.
@@ -225,6 +227,9 @@ void registerAideSensors(AideSurface& surface);
 //! Registers what LMMS lets the cogent hear: a rendered clip of some bars of
 //! one mixer channel. In AideAudio.cpp, called by `registerAideSensors`.
 void registerAideAudio(AideSurface& surface);
+//! Registers what the user has in front of them: the open windows and what is
+//! selected in them. Nothing without LMMS's window. In AideView.cpp.
+void registerAideView(AideSurface& surface);
 //! Registers what LMMS lets the cogent do. In AideActuators.cpp.
 void registerAideActuators(AideSurface& surface);
 

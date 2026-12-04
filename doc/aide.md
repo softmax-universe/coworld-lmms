@@ -42,6 +42,7 @@ Sign-in is the SDK's: LMMS uses the credential that `softmax login` saved in `~/
 | `src/aide/AideSurface.{h,cpp}` | The connection, the two sessions, the chat, and a registry of sensors and actuators. It knows nothing about music. |
 | `src/aide/AideSensors.cpp` | Registers the sensors, and turns undo checkpoints into the user's actions. |
 | `src/aide/AideAudio.cpp` | The `audio` sensor: renders some bars of one mixer channel when the cogent pulls it. |
+| `src/aide/AideView.cpp` | The `view` sensor: the open windows and what is selected in them. |
 | `src/aide/AideActuators.cpp` | Registers the actuators. |
 | `src/aide/AideDescribe.{h,cpp}` | The project as JSON. |
 | `src/aide/AideChatView.{h,cpp}` | The chat window. |
@@ -139,6 +140,37 @@ as `transport`, is pulled for what it would push. Bars are counted from 1, as LM
 | `transport` | Playing or not, mode, position in ticks. | On start, stop and jump, and once a second while playing. |
 | `levels` | Peak level of each mixer channel. Off until `configure_sensor` turns it on. | Once a second while playing. |
 | `library` | Instrument and effect plugins, and the samples and presets that came with LMMS. | Once per connection. |
+| `view` | What the user has in front of them: the open windows with the front one first, and what each open editor shows. | Each time it changes, at most four times a second. |
+
+The `view` sensor is what "this clip" or "what I selected" in the chat refers to. Its value, for example:
+
+```json
+{
+  "windows": [
+    {"window": "cogent_chat", "title": "Cogent"},
+    {"window": "piano_roll", "title": "Piano-Roll - Bass"},
+    {"window": "song_editor", "title": "Song-Editor"},
+    {"window": "mixer", "title": "Mixer"}
+  ],
+  "song_editor": {"bars": [1, 12], "selected_clips": [], "selected_clip_count": 0},
+  "piano_roll": {
+    "clip": {"id": 8417471, "kind": "midi", "form": "melody", "start": 0, "length": 192, "muted": false,
+             "note_count": 3, "track": {"id": 8402414, "name": "Bass"}},
+    "selected_notes": [{"pos": 48, "len": 48, "key": 39}],
+    "selected_note_count": 1
+  },
+  "mixer": {"channel": {"index": 0, "name": "Master"}}
+}
+```
+
+A window is `song_editor`, `pattern_editor`, `piano_roll`, `automation_editor`, `mixer`, `project_notes`,
+`controller_rack`, `microtuner`, `cogent_chat`, an `instrument` or `sample_track` with its `track`, or `other`
+with only a `title` (an effect's controls, a plugin's own window). The chat is a window too, so when the user
+has just written to the cogent, what they were looking at is the window after it. An editor has an entry only
+while its window is open: `pattern_editor` gives its `pattern`, `automation_editor` its `clip`, and `mixer` the
+selected `channel`. Clips, tracks and channels carry the ids the project gives them. A selection lists its
+first 50 and counts all of it. LMMS has no signal for a selection, so `AideView.cpp` looks four times a second
+and marks the sensor when what it saw differs. LMMS without its window has no `view` sensor.
 
 A sensor has at most one push under way, and a value that changes meanwhile is read again afterwards, so a burst
 of changes is one event. Time is in ticks: 48 to a quarter note, 12 to a sixteenth, 192 to a 4/4 bar.
@@ -186,9 +218,14 @@ LMMS is a large, deep surface, so it finds the edges of the current contract.
   bytes.
 - **A pull can take seconds.** A render is answered when it is done, inside the relay's 30 seconds for a
   request. The registry's reader takes a callback for that, and answers only on the connection that asked.
-- **An event costs a policy run.** In the harness each `surface.event` starts the coworld's policy once, so the
-  surface keeps its events few and large. A cheaper path for frequent small ones would let `levels` and
-  `transport` report more often.
+- **An event costs a policy run.** A push is cheap for LMMS: one message, and never a second one of the same
+  sensor before the first is answered. It is not cheap for the cogent. In the harness each `surface.event`
+  starts the coworld's policy once, in a sandbox of its own, and the answer does not wait for that run, so
+  nothing slows the surface down when runs pile up. A policy that drops an event has still been started for
+  it. `view` reports up to four times a second all the same, because what the user is looking at is only
+  worth knowing while it is true, and `configure_sensor` slows it. The other sensors keep to about one event
+  a second. With a way for one running policy to take the events as a stream, all of them could report as
+  often as they change.
 - **An agent cannot act or pull directly.** Only a policy can send `surface.act` (`aide act`) and
   `surface.pull` (`aide pull`). The chat's agent has to work through a policy to change or read the project.
 - **A list that changes.** The lists are pushed once, but they are not fixed: the library differs between
@@ -204,8 +241,18 @@ a mixer channel, which is checked to be Ogg audio that is not silent and to leav
 cmake --build build && ./build/tests/AideSurfaceTest
 ```
 
+`tests/src/aide/AideViewTest.cpp` is the test of the `view` sensor. It starts LMMS with its whole window on
+Qt's `offscreen` platform, so nothing appears on a screen, and plays the user through the window's own classes:
+it brings windows to the front and closes them, opens a clip in the piano roll, selects a note and a clip,
+chooses a mixer channel and opens an instrument's window, and checks the sensor's value and that the change
+was noticed within a second. It connects to nothing.
+
+```sh
+cmake --build build && ./build/tests/AideViewTest
+```
+
 `tests/aide/scripted-cogent.mjs` starts a real LMMS against a stand-in for Softmax and a workspace's relay, and
-plays a cogent's policy: it takes the sensors' pushes and builds a short piece through the actuators, checking
+plays a cogent's policy: it takes the sensors' pushes, the `view` among them, and builds a short piece through the actuators, checking
 each answer, the outline LMMS pushes afterwards and what pulls of the project return, and it pulls a bar of
 audio. It calls every actuator LMMS offers, and fails if one is left out. Every frame LMMS sends is checked
 against the AIDE contract softmax.com publishes, fetched at the start. It needs Node 24 and the network, runs
@@ -294,6 +341,9 @@ the push became an outline, because softmax.com does not take `surface.pull` yet
 
 ## Not built yet
 
+- Showing the user something: no actuator opens a clip in the piano roll, brings a window to the front or
+  selects for them. The `view` sensor only reads.
+- The tool in hand, the zoom, and the keys in view in the piano roll.
 - Sub-plugin effects (LADSPA, LV2, VST), which need a key naming the plugin inside its host.
 - The controllers rack (LFO and peak controllers) and the piano roll's detuning curves.
 - Exporting the project to audio.

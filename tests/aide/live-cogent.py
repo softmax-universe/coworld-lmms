@@ -34,7 +34,7 @@ with open(os.path.join(HERE, "lmmsrc.xml"), "w") as config:
 <!DOCTYPE lmms-config-file>
 <lmms>
   <app configured="1" nommpz="1" disablebackup="1" openlastproject="0"/>
-  <audioengine audiodev="Dummy" mididev="Dummy"/>
+  <audioengine audiodev="Dummy (no sound output)" mididev="Dummy (no MIDI support)"/>
   <paths workingdir="{os.path.join(HERE, 'work')}/"/>
   <ui enableautosave="0"/>
 </lmms>

@@ -42,6 +42,7 @@ if(LMMS_HAVE_AIDE)
 		aide/AideDescribe.cpp
 		aide/AideSensors.cpp
 		aide/AideSurface.cpp
+		aide/AideView.cpp
 	)
 endif()
 
