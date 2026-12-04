@@ -71,6 +71,8 @@ public:
 		connect(&m_surface, &AideSurface::acted, this, [this] {
 			m_surface.sensorChanged("project");
 			m_surface.sensorChanged("transport");
+			// What the cogent changed of an object the user has just edited is not the user's doing.
+			lookAgain();
 		});
 		connect(song, &TrackContainer::trackAdded, this, changed);
 		connect(song, &TrackContainer::trackRemoved, this, changed);
@@ -80,7 +82,7 @@ public:
 		connect(song, &Song::playbackStateChanged, this, moved);
 		connect(song, &Song::playbackPositionJumped, this, moved);
 		connect(song, &Song::stopped, this, moved);
-		m_timer.setInterval(1000);
+		m_timer.setInterval(TickMs);
 		connect(&m_timer, &QTimer::timeout, this, &AideWatcher::flush);
 		m_timer.start();
 	}
@@ -91,15 +93,23 @@ public:
 	}
 
 private:
+	// How often the user's edits are gathered, and for how many ticks a control is watched after it last moved.
+	static constexpr int TickMs = 250;
+	static constexpr int TicksPerSecond = 1000 / TickMs;
+	static constexpr int TicksWatched = 3 * TicksPerSecond;
+
 	struct Edit
 	{
 		bool control = false;
 		float before = 0;
 		QString kind;
 	};
+	// What the user was last told of an object they may still be changing.
 	struct Watch
 	{
-		float reported = 0;
+		bool control = false;
+		float reported = 0;      // A control's value.
+		QJsonObject described;   // Anything else, as it was told.
 		int ticksLeft = 0;
 	};
 
@@ -120,14 +130,28 @@ private:
 		m_edited.insert(id, edit);
 	}
 
-	void report(JournallingObject* object, const char* change, const float* before)
+	void report(const QJsonObject& described, const char* change, const float* before)
 	{
-		QJsonObject event{{"change", change}, {"object", aide::describeObject(object)}};
+		QJsonObject event{{"change", change}, {"object", described}};
 		if (before) { event.insert("before", *before); }
 		m_surface.sensorEvent("user_action", event);
 	}
 
-	// Once a second: says what became of each object the user started to edit.
+	// Takes every watched object as it is now for what the user was told of it.
+	void lookAgain()
+	{
+		ProjectJournal* journal = Engine::projectJournal();
+		for (auto watch = m_watched.begin(); watch != m_watched.end(); ++watch)
+		{
+			JournallingObject* object = journal->journallingObject(watch.key());
+			if (!object) { continue; }
+			auto* control = dynamic_cast<AutomatableModel*>(object);
+			if (watch->control && control) { watch->reported = control->value<float>(); }
+			else if (!watch->control) { watch->described = aide::describeObject(object); }
+		}
+	}
+
+	// Four times a second: says what became of each object the user started to edit.
 	void flush()
 	{
 		ProjectJournal* journal = Engine::projectJournal();
@@ -136,37 +160,64 @@ private:
 			JournallingObject* object = journal->journallingObject(edit.key());
 			if (!object)
 			{
+				m_watched.remove(edit.key());
 				m_surface.sensorEvent("user_action", {{"change", "removed"},
 					{"object", QJsonObject{{"id", static_cast<qint64>(edit.key())}, {"kind", edit->kind}}}});
 				continue;
 			}
-			if (!edit->control)
-			{
-				report(object, "edited", nullptr);
-				continue;
-			}
-			// A knob is checkpointed when the drag starts and then moves for as
-			// long as the user holds it, so it is watched until it rests.
+			// LMMS checkpoints an object when an edit of it starts. A knob then moves for as
+			// long as the user holds it, and a clip for as long as they drag it, so the
+			// object is watched until it rests and told again each time it has changed.
 			auto* control = dynamic_cast<AutomatableModel*>(object);
-			if (!control) { continue; }
-			const float value = control->value<float>();
-			if (value != edit->before) { report(object, "set", &edit->before); }
-			m_watched.insert(edit.key(), {value, 3});
+			if (edit->control && control)
+			{
+				const float value = control->value<float>();
+				if (value != edit->before) { report(aide::describeObject(object), "set", &edit->before); }
+				m_watched.insert(edit.key(), {true, value, {}, TicksWatched});
+			}
+			else if (!edit->control)
+			{
+				const QJsonObject described = aide::describeObject(object);
+				report(described, "edited", nullptr);
+				m_watched.insert(edit.key(), {false, 0, described, TicksWatched});
+			}
 		}
 		m_edited.clear();
 		for (auto watch = m_watched.begin(); watch != m_watched.end();)
 		{
-			auto* control = dynamic_cast<AutomatableModel*>(journal->journallingObject(watch.key()));
-			if (!control || control->isAutomatedOrControlled())
+			JournallingObject* object = journal->journallingObject(watch.key());
+			auto* control = dynamic_cast<AutomatableModel*>(object);
+			if (!object || (watch->control && (!control || control->isAutomatedOrControlled())))
 			{
 				watch = m_watched.erase(watch);
 				continue;
 			}
-			const float value = control->value<float>();
-			if (value != watch->reported)
+			bool changed = false;
+			if (watch->control)
 			{
-				report(control, "set", &watch->reported);
-				*watch = {value, 3};
+				const float value = control->value<float>();
+				changed = value != watch->reported;
+				if (changed)
+				{
+					report(aide::describeObject(object), "set", &watch->reported);
+					watch->reported = value;
+				}
+			}
+			else
+			{
+				const QJsonObject described = aide::describeObject(object);
+				changed = described != watch->described;
+				if (changed)
+				{
+					report(described, "edited", nullptr);
+					watch->described = described;
+				}
+			}
+			if (changed)
+			{
+				watch->ticksLeft = TicksWatched;
+				// The checkpoint said so when the edit started; this is how it went on.
+				m_surface.sensorChanged("project");
 			}
 			else if (--watch->ticksLeft <= 0)
 			{
@@ -177,7 +228,10 @@ private:
 		}
 		if (Engine::getSong()->isPlaying() && !m_surface.reading())
 		{
-			m_surface.sensorChanged("transport");
+			// The position moves all the time: once a second says where it is. A cogent that
+			// wants it at one moment pulls it.
+			if (++m_tick % TicksPerSecond == 0) { m_surface.sensorChanged("transport"); }
+			// The levels are held to their own interval, which the cogent sets.
 			m_surface.sensorChanged("levels");
 		}
 	}
@@ -185,6 +239,7 @@ private:
 	AideSurface& m_surface;
 	QHash<jo_id_t, Edit> m_edited;
 	QHash<jo_id_t, Watch> m_watched;
+	int m_tick = 0;
 	QTimer m_timer;
 };
 
@@ -215,7 +270,7 @@ void registerAideSensors(AideSurface& surface)
 		"for the rest: every control of a track, instrument or effect, with an `id` to set it by and its `min`, "
 		"`max` and `step`, and every clip with its notes, sample or automation points. A pull's arguments say "
 		"which part, so that the answer stays small.",
-		1500, [] { return QJsonValue(aide::describeProject(AideDetail::Outline)); });
+		250, [] { return QJsonValue(aide::describeProject(AideDetail::Outline)); });
 	surface.registerReader("project",
 		{
 			{"track", QJsonObject{{"type", "integer"},
@@ -242,16 +297,17 @@ void registerAideSensors(AideSurface& surface)
 	surface.registerSensor("transport",
 		"Playback: whether it is playing, in which mode, and the position in ticks. Sent when playback starts, "
 		"stops or jumps, and once a second while it plays.",
-		1000, [] { return QJsonValue(aide::describeTransport()); });
+		250, [] { return QJsonValue(aide::describeTransport()); });
 	surface.registerEventSensor("user_action",
 		"What the user just did, as edits of the project and not as keys or clicks: `{change, object, before}`. "
 		"`change` is `set` for a control (with the value `before`), `edited` for a clip, track or anything else "
-		"(with what it is now), or `removed`. Your own actions are not reported here.",
-		1000);
+		"(with what it is now), or `removed`. A control the user is still moving is reported again as it moves, as "
+		"often as four times a second. Your own actions are not reported here.",
+		250);
 	surface.registerSensor("levels",
 		"The peak level of every mixer channel, master first, as a fraction of full scale, once a second while "
-		"the project plays. Off until `configure_sensor` turns it on. It says how loud a channel is, not what it "
-		"sounds like.",
+		"the project plays. Off until `configure_sensor` turns it on, which can also make it as often as four "
+		"times a second. It says how loud a channel is, not what it sounds like.",
 		1000, levels, false);
 	surface.registerSensor("library",
 		"What this copy of LMMS has to build with: instrument and effect plugins, and the sample and preset files "

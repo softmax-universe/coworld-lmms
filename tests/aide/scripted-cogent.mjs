@@ -12,8 +12,7 @@
  * and exits 0, or says what differed and exits 1. The whole run is limited to two minutes.
  *
  * Every frame LMMS sends is checked against the AIDE contract softmax.com publishes, fetched when the script
- * starts (AIDE_CONTRACT names a file to read instead). No copy of the contract is kept here. The contract must
- * define `surface.pull`: until the published one does, name one that does with AIDE_CONTRACT.
+ * starts (AIDE_CONTRACT names a file to read instead). No copy of the contract is kept here.
  *
  * LMMS runs with its own configuration and working directory under a temporary directory, with no audio or MIDI
  * device, so the run touches nothing of the user's and makes no sound. QT_QPA_PLATFORM=offscreen runs it with
@@ -506,6 +505,16 @@ try {
 
   // Nothing LMMS offers is left untried.
   assert.deepEqual([...called].sort(), [...actuators].sort())
+
+  // Every push says what its sensor reports, as the list does: what takes the events may keep only the newest
+  // of a state, and must keep every batch of events.
+  assert.deepEqual([offered.project.reports, offered.view.reports, offered.user_action.reports], ['state', 'state', 'events'])
+  for (const [name, pushes] of Object.entries(seen.sensors)) {
+    for (const each of pushes) assert.equal(each.reports, offered[name].reports, `a push of ${name}`)
+  }
+  // A sensor is pushed as often as it changes.
+  assert.deepEqual([offered.project.min_interval_ms, offered.transport.min_interval_ms, offered.user_action.min_interval_ms,
+    offered.view.min_interval_ms], [250, 250, 250, 250])
 
   clearTimeout(limit)
   const verdict = `PASS scripted cogent: ${affordances.actuators.length} actuators, ${affordances.sensors.length} sensors, ` +

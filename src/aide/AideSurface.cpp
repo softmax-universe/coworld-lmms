@@ -50,9 +50,11 @@ const char* const Guide = R"(This client is LMMS, a digital audio workstation (D
 
 LMMS is a surface. It opens a `surface` session and pushes `surface.event`s; it takes `surface.act` and `surface.pull`. A policy with `on: "surface.event"` receives the events, a policy acts with `aide act`, and a policy asks LMMS for a reading with `aide pull`. A pull reads and changes nothing; an action changes something. Never send one as the other.
 
+LMMS pushes a sensor as often as it changes, several times a second while the user works. Take the events with one policy that stays running and reads each as a line (a daemon with `on: "surface.event"`, where your harness has it), not with a program started for each event, and drop there what you have no use for. Let that program keep the newest value of each sensor and decide what is worth a model's time. The `configure_sensor` actuator slows a sensor or turns it off at the source.
+
 Events, in `data`:
 - `{"kind": "affordances", "sensors": [...], "actuators": [...]}`: everything LMMS reports and everything you can do in it, sent once per connection. Each actuator has `name`, `description` and `params` (JSON Schema properties). Each sensor has `name`, `description`, `reports` (`state` or `events` for one that is pushed, `request` for one you only pull) and, when a pull of it takes arguments, `args`. Keep it: it is the reference for every action and every pull.
-- `{"kind": "sensor", "sensor": NAME, "seq": N, "value": ...}`: one sensor's value. `project` is the outline of the project: the tempo, the song's own controls, and every track and mixer channel with its name and `id`. It comes again after any change, by the user or by you, so it also says that what you pulled earlier may be old. `user_action` is what the user just did, as edits (not keys or clicks). `transport` is playback. `library` is the instruments, effects, samples and presets installed. `levels` is the mixer's peak levels, off until you turn it on with the `configure_sensor` actuator.
+- `{"kind": "sensor", "sensor": NAME, "seq": N, "reports": "state" or "events", "value": ...}`: one sensor's value. Of a sensor that reports a `state`, only the newest value matters. One that reports `events` sends `{"events": [...]}`, a batch of things that happened: every batch counts, none replaces another. `project` is the outline of the project: the tempo, the song's own controls, and every track and mixer channel with its name and `id`. It comes again after any change, by the user or by you, so it also says that what you pulled earlier may be old. `user_action` is what the user just did, as edits (not keys or clicks). `transport` is playback. `view` is what the user has in front of them: the open windows, and the clips and notes they have selected. `library` is the instruments, effects, samples and presets installed. `levels` is the mixer's peak levels, off until you turn it on with the `configure_sensor` actuator.
 
 Pulls, as the JSON given to `aide pull`:
 - `{"sensor": NAME, "args": {...}}`, answered `{"ok": true, "sensor": NAME, "value": ...}` or `{"ok": false, "error": "..."}`.
@@ -620,7 +622,9 @@ void AideSurface::push(SensorEntry& sensor)
 	sensor.pushedAt = now();
 	const QString name = sensor.name;
 	m_link->call("surface.event", {{"scope", scope()}, {"data", QJsonObject{
-		{"kind", "sensor"}, {"sensor", name}, {"seq", ++sensor.seq}, {"value", value}}}},
+		{"kind", "sensor"}, {"sensor", name}, {"seq", ++sensor.seq},
+		// As in the list of sensors: of a state only the newest matters, and of events every batch.
+		{"reports", sensor.read ? "state" : "events"}, {"value", value}}}},
 		[this, name](const QJsonValue&, const AideError* error) {
 			const auto sensor = m_sensors.find(name);
 			if (sensor == m_sensors.end()) { return; }

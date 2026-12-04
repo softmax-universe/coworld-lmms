@@ -175,6 +175,22 @@ private slots:
 		QCOMPARE(object.value("notes").toArray().size(), 1);
 		QCOMPARE(object.value("notes").toArray().at(0).toObject().value("key").toInt(), 64);
 		QCOMPARE(object.value("notes").toArray().at(0).toObject().value("pos").toInt(), 96);
+
+		// As a drag of the clip does: one checkpoint when it starts, and the clip goes on moving.
+		midi->movePosition(TimePos(192));
+		QJsonArray moved = actions();
+		QCOMPARE(moved.size(), 1);
+		QCOMPARE(moved.at(0).toObject().value("change").toString(), QString("edited"));
+		QCOMPARE(moved.at(0).toObject().value("object").toObject().value("start").toInt(), 192);
+		midi->movePosition(TimePos(384));
+		// Told while the user may still be at it, not a second later.
+		const auto before = m_surface->pendingEvents("user_action").size();
+		QVERIFY(QTest::qWaitFor([&] { return m_surface->pendingEvents("user_action").size() > before; }, 700));
+		QCOMPARE(actions().size(), 0);
+
+		// What the cogent does to the clip the user has just moved is not the user's.
+		actuate("set_notes", {{"clip", clip.value("id")}, {"notes", QJsonArray{QJsonObject{{"pos", 0}, {"len", 48}, {"key", 60}}}}});
+		QCOMPARE(actions().size(), 0);
 	}
 
 	void theProjectIsPushedAsAnOutlineAndPulledForTheRest()
