@@ -29,6 +29,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QList>
 #include <QObject>
 #include <QStringList>
 #include <QTimer>
@@ -148,6 +149,12 @@ public:
 	//! What an event sensor has gathered and not pushed yet.
 	QJsonArray pendingEvents(const QString& name) const;
 
+	/*! Takes one page of the chat's history as `chat.history` answers it: the
+	 *  newest page first, and each page oldest first. Returns the cursor of
+	 *  the page before it. Returns nothing once the chat is whole: it has then
+	 *  been told again from its start, with `chatCleared` and `chatMessage`. */
+	QString takeHistory(const QJsonObject& page);
+
 	//! Sends what the user typed to the cogent.
 	void sendChat(const QString& text);
 	QString status() const { return m_status; }
@@ -193,7 +200,7 @@ private:
 	void onNotified(const QString& name, const QJsonObject& params);
 	void onRequested(const QString& id, const QString& name, const QJsonObject& params);
 	void openSessions();
-	void readHistory();
+	void readHistory(const QString& before = {});
 	void pushAffordances();
 	void pump();
 	void push(SensorEntry& sensor);
@@ -211,6 +218,7 @@ private:
 	QStringList m_sensorOrder, m_actuatorOrder;
 	QHash<QString, SensorEntry> m_sensors;
 	QHash<QString, ActuatorEntry> m_actuators;
+	QList<QJsonArray> m_history;  // The pages of the chat read so far, the oldest first.
 	bool m_offered = false;       // The lists reached the cogent on this connection.
 	bool m_offering = false;
 	qint64 m_holdUntil = 0;       // No pushes before this: the cogent refused the last.

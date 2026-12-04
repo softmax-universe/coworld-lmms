@@ -89,6 +89,9 @@ QString textOf(const QJsonValue& content)
 	return parts.join("\n");
 }
 
+// How much of a chat is read back: the newest of a longer one.
+const qsizetype MostHistory = 1000;
+
 // The request id that opened a session before, or a new one that is kept.
 // The id is the session's identity, so the same chat is there after a restart.
 QString openIdOf(const QString& kind, const QString& coworld)
@@ -103,6 +106,8 @@ QString openIdOf(const QString& kind, const QString& coworld)
 	{
 		id = AideLink::newRequestId();
 		ConfigManager::inst()->setValue("aide", attribute, id);
+		// Kept now: LMMS writes its settings when it quits, and one that crashes would open another chat next time.
+		ConfigManager::inst()->saveConfigFile();
 	}
 	return id;
 }
@@ -452,23 +457,47 @@ void AideSurface::openSessions()
 		});
 }
 
-void AideSurface::readHistory()
+void AideSurface::readHistory(const QString& before)
 {
-	m_link->chatHistory(m_chatSession, 50, -1, [this](const QJsonValue& result, const AideError* error) {
-		if (error) { return; }
-		emit chatCleared();
-		// The newest page comes newest first.
-		const QJsonArray items = result.toObject().value("items").toArray();
-		for (auto item = items.size() - 1; item >= 0; --item)
+	if (before.isEmpty()) { m_history.clear(); }
+	QJsonObject params{{"session_id", m_chatSession}, {"limit", 100}};
+	if (!before.isEmpty()) { params.insert("cursor", before); }
+	const quint64 connection = m_connection;
+	m_link->call("chat.history", params, [this, connection](const QJsonValue& result, const AideError* error) {
+		// A page that a connection before this one asked for belongs to a reading that was given up.
+		if (connection != m_connection) { return; }
+		// Without the newest page the chat stays as it is. Without an older one, what was read is shown.
+		if (error && m_history.isEmpty()) { return; }
+		const QString older = takeHistory(error ? QJsonObject() : result.toObject());
+		if (!older.isEmpty()) { readHistory(older); }
+	});
+}
+
+QString AideSurface::takeHistory(const QJsonObject& page)
+{
+	const QJsonArray items = page.value("items").toArray();
+	if (!items.isEmpty()) { m_history.prepend(items); }
+	qsizetype read = 0;
+	for (const QJsonArray& each : m_history) { read += each.size(); }
+	const QString older = page.value("next_cursor").toString();
+	if (!older.isEmpty() && !items.isEmpty() && read < MostHistory) { return older; }
+
+	emit chatCleared();
+	for (const QJsonArray& each : m_history)
+	{
+		for (const QJsonValue item : each)
 		{
-			const QJsonObject record = items.at(item).toObject();
+			const QJsonObject record = item.toObject();
 			const QJsonObject message = record.value("message").toObject();
 			const QString role = message.value("role").toString();
 			const QString text = textOf(message.value("content"));
-			if (record.value("kind").toString("message") != "message" || text.isEmpty()) { continue; }
+			// As when it arrived: a continuation is the harness's own, not said in the chat.
+			if (record.value("kind").toString("message") == "continuation" || text.isEmpty()) { continue; }
 			if (role == "user" || role == "assistant") { emit chatMessage(role, message.value("name").toString(), text); }
 		}
-	});
+	}
+	m_history.clear();
+	return {};
 }
 
 void AideSurface::onNotified(const QString& name, const QJsonObject& params)

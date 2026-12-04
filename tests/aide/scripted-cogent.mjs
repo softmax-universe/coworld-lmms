@@ -58,7 +58,7 @@ function inContract(name, value) {
 }
 
 // What LMMS has sent, and who is waiting for it.
-const seen = { guide: null, affordances: null, sensors: {}, sessions: [], methods: [] }
+const seen = { guide: null, affordances: null, sensors: {}, sessions: [], methods: [], history: [] }
 const waiters = []
 function arrived() {
   for (const waiter of [...waiters]) {
@@ -97,7 +97,17 @@ function answer(method, params, id) {
     seen.sessions.push({ id, source: params.source, client: params.client })
     return { session }
   }
-  if (method === 'chat.history') return { items: [], next_cursor: null }
+  if (method === 'chat.history') {
+    // As the harness answers: the newest page first, each page oldest first, and the cursor of the page before.
+    seen.history.push(params)
+    const said = sequence => ({
+      id: randomUUID(), session_id: params.session_id, request_id: randomUUID(), sequence, kind: 'message',
+      message: { role: sequence % 2 ? 'user' : 'assistant', content: `Said ${sequence}` }, created_at: new Date().toISOString(),
+    })
+    const result = params.cursor === undefined ? { items: [said(3), said(4)], next_cursor: '3' } : { items: [said(1), said(2)], next_cursor: null }
+    inContract('chat_historyResult', result)
+    return result
+  }
   if (method === 'chat.send') {
     // With AIDE_TEST_HOLD the script stays up after its checks and answers the chat, for a person to try.
     const text = params.messages[0].content
@@ -270,6 +280,10 @@ try {
   assert.match(seen.guide, /LMMS/)
   assert(Buffer.byteLength(seen.guide) <= 32 * 1024, 'the harness takes a guide of at most 32 KiB')
   const affordances = await until('its sensors and actuators', () => seen.affordances)
+  // The chat is read back to its start: the newest page, then the one before it by its cursor.
+  await until('the whole chat asked for', () => seen.history.length >= 2)
+  assert.deepEqual(seen.history.slice(0, 2).map(each => each.cursor), [undefined, '3'])
+  assert.equal(seen.history[0].after_sequence, undefined)
   assert.deepEqual(seen.sessions.map(each => each.source).sort(), ['surface', 'user'])
   assert.deepEqual(affordances.sensors.map(each => each.name), ['project', 'transport', 'user_action', 'levels', 'library', 'audio', 'view'])
   // Which sensors come by themselves, which can be asked for, and with what arguments.

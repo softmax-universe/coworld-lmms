@@ -27,8 +27,11 @@
 #include <QMdiArea>
 #include <QMdiSubWindow>
 #include <QTemporaryDir>
+#include <QTextBrowser>
+#include <QTextTable>
 #include <QtTest>
 
+#include "AideChatView.h"
 #include "AideDescribe.h"
 #include "AideSurface.h"
 #include "AudioDummy.h"
@@ -291,6 +294,54 @@ private slots:
 		QVERIFY(!noticed(due));
 		QVERIFY(m_surface->configureSensor("view", true));
 		QVERIFY(noticed(due));
+	}
+
+	void theChatTellsTheUsersMessagesFromTheCogents()
+	{
+		auto* chat = new AideChatView(m_surface);
+		front(chat);
+		chat->parentWidget()->resize(380, 300);
+		const auto record = [](const QString& role, const QString& text) {
+			return QJsonObject{{"kind", "message"}, {"message", QJsonObject{{"role", role}, {"content", text}}}};
+		};
+		m_surface->takeHistory({{"items", QJsonArray{record("user", "Make the kick a little quieter."),
+			record("assistant", "Done: the kick's volume is 70 now, it was 100."), record("user", "Thanks.")}}});
+
+		// Each message is a row of two cells: the one that holds it, and the space beside it.
+		auto* shown = chat->findChild<QTextBrowser*>();
+		QVERIFY(shown);
+		QList<QTextTable*> messages;
+		for (QTextFrame* frame : shown->document()->rootFrame()->childFrames())
+		{
+			if (auto* table = qobject_cast<QTextTable*>(frame)) { messages.append(table); }
+		}
+		QCOMPARE(messages.size(), 3);
+		const auto side = [](QTextTable* message) {
+			return message->cellAt(0, 0).firstCursorPosition().block().text().isEmpty() ? 1 : 0;
+		};
+		const auto colour = [&side](QTextTable* message) {
+			return message->cellAt(0, side(message)).format().background().color();
+		};
+		// The user's on the right and the cogent's on the left, each in a colour of its own.
+		QCOMPARE(side(messages.at(0)), 1);
+		QCOMPARE(side(messages.at(1)), 0);
+		QCOMPARE(side(messages.at(2)), 1);
+		QCOMPARE(colour(messages.at(0)), colour(messages.at(2)));
+		QVERIFY(colour(messages.at(0)) != colour(messages.at(1)));
+		// Neither is the panel's own colour, and the text can be read on both.
+		const QColor text = shown->palette().color(QPalette::Text);
+		for (QTextTable* message : messages)
+		{
+			QVERIFY(colour(message) != shown->palette().color(QPalette::Base));
+			QVERIFY(std::abs(colour(message).lightness() - text.lightness()) > 90);
+		}
+		// AIDE_TEST_PICTURES names a directory to save what the panel draws in, to look at.
+		if (qEnvironmentVariableIsSet("AIDE_TEST_PICTURES"))
+		{
+			QTest::qWait(200);
+			QVERIFY(chat->parentWidget()->grab().save(qEnvironmentVariable("AIDE_TEST_PICTURES") + "/chat.png"));
+		}
+		chat->parentWidget()->hide();
 	}
 
 	void theValueIsSmall()
