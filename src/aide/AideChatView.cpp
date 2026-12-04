@@ -39,6 +39,18 @@
 namespace lmms::gui
 {
 
+namespace
+{
+
+// `share` of the way from one colour to the other.
+QColor mixed(const QColor& from, const QColor& to, double share)
+{
+	return QColor::fromRgbF(from.redF() + (to.redF() - from.redF()) * share,
+		from.greenF() + (to.greenF() - from.greenF()) * share, from.blueF() + (to.blueF() - from.blueF()) * share);
+}
+
+} // namespace
+
 AideChatView::AideChatView(AideSurface* surface) :
 	m_surface(surface),
 	m_messages(new QTextBrowser(this)),
@@ -76,9 +88,18 @@ AideChatView::AideChatView(AideSurface* surface) :
 
 void AideChatView::append(const QString& role, const QString& name, const QString& text)
 {
-	const QString who = role == "user" ? tr("You") : (name.isEmpty() ? tr("Cogent") : name);
-	m_messages->append(QString("<p><b>%1</b><br>%2</p>").arg(who.toHtmlEscaped(),
-		text.toHtmlEscaped().replace("\n", "<br>")));
+	const bool user = role == "user";
+	const QString who = user ? tr("You") : (name.isEmpty() ? tr("Cogent") : name);
+	// Told apart at a glance: the user's messages on the right, in the colour of a selection, and the
+	// cogent's on the left, a shade off the panel's own. Both are taken from the theme LMMS wears.
+	const QPalette colors = m_messages->palette();
+	const QColor back = mixed(colors.color(QPalette::Base),
+		colors.color(user ? QPalette::Highlight : QPalette::Text), user ? 0.4 : 0.1);
+	const QString said = QString("<td bgcolor=\"%1\"><b>%2</b><br>%3</td>").arg(back.name(), who.toHtmlEscaped(),
+		text.toHtmlEscaped().replace("\n", "<br>"));
+	const QString space = "<td width=\"15%\"></td>";
+	m_messages->append(QString("<table width=\"100%\" cellspacing=\"0\" cellpadding=\"7\"><tr>%1%2</tr></table>")
+		.arg(user ? space : said, user ? said : space));
 	m_messages->verticalScrollBar()->setValue(m_messages->verticalScrollBar()->maximum());
 }
 
