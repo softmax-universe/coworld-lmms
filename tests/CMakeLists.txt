@@ -38,8 +38,6 @@ foreach(LMMS_TEST_SRC IN LISTS LMMS_TESTS)
 	target_compile_definitions(${LMMS_TEST_NAME} PRIVATE LMMS_TESTING)
 endforeach()
 
-# A session with a real cogent, driven from standard input. Not a test that
-# CTest runs: it needs a Softmax credential and the network. See doc/aide.md.
 if(LMMS_HAVE_AIDE)
 	# The surface's test hears an instrument play, so it needs that plugin built and found.
 	add_dependencies(AideSurfaceTest tripleoscillator)
@@ -50,6 +48,8 @@ if(LMMS_HAVE_AIDE)
 	target_compile_definitions(AideViewTest PRIVATE AIDE_TEST_PLUGIN_DIR="${CMAKE_BINARY_DIR}/plugins"
 		AIDE_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/data/")
 
+	# A session with a real cogent, driven from standard input. Not a test that
+	# CTest runs: it needs a cogent to connect to. See doc/aide.md.
 	add_executable(AideLiveSession src/aide/AideLiveSession.cpp)
 	target_include_directories(AideLiveSession PRIVATE $<TARGET_PROPERTY:lmmsobjs,INCLUDE_DIRECTORIES>)
 	target_static_libraries(AideLiveSession PRIVATE lmmsobjs)

@@ -30,16 +30,19 @@
 //   {"project": true}                    print the whole project, as a pull of it answers
 //   {"quit": true}
 //
-// and prints one JSON object per line: `status`, `chat`, `busy`, `acted`
-// (each action of the cogent's, with LMMS's answer), `pulled` (each pull of
-// the cogent's, with LMMS's answer, and the size of audio in place of the
-// audio) and `project`.
+// and prints one JSON object per line: `connection` (the link, with `status`
+// in words), `chat` (each message as it joins the thread), `chat_state`,
+// `acted` (each action of the cogent's, with LMMS's answer), `pulled` (each
+// pull of the cogent's, with LMMS's answer, and the size of audio in place of
+// the audio), `error` and `project`.
 //
 //   AideLiveSession CONFIG_FILE
 //
 // CONFIG_FILE is an LMMS configuration of its own, so the user's is not
-// read or written. The credential and the server are the surface's:
-// SOFTMAX_TOKEN, or what `softmax login` saved.
+// read or written. Where it connects is the AIDE SDK's to say, from the
+// environment: the cogent of the account `softmax login` saved (or of
+// SOFTMAX_TOKEN), or, with AIDE_RELAY_URL and AIDE_WORKSPACE_ID, a relay
+// that stands in for Softmax's.
 
 #include <QCoreApplication>
 #include <QFile>
@@ -65,6 +68,25 @@ void say(const QJsonObject& line)
 {
 	std::puts(QJsonDocument(line).toJson(QJsonDocument::Compact).constData());
 	std::fflush(stdout);
+}
+
+QJsonObject shown(const softmax::aide::AideError& error)
+{
+	QJsonObject line{{"kind", error.kind}, {"message", error.message}};
+	if (!error.data.isEmpty()) { line.insert("data", error.data); }
+	return line;
+}
+
+// LMMS's answer to an action or a pull, with the size of audio in place of the audio.
+QJsonObject shown(const AideResult& result)
+{
+	if (!result.ok()) { return {{"error", shown(*result.error)}}; }
+	QJsonObject value = result.value.toObject();
+	if (value.contains("base64"))
+	{
+		value.insert("base64", QString("(%1 characters)").arg(value.value("base64").toString().size()));
+	}
+	return {{"value", result.value.isObject() ? QJsonValue(value) : result.value}};
 }
 
 // What the user does to a control: a checkpoint, then the new value, as a
@@ -98,24 +120,37 @@ int main(int argc, char** argv)
 	AideSurface surface;
 	registerAideSensors(surface);
 	registerAideActuators(surface);
-	QObject::connect(&surface, &AideSurface::statusChanged, [](const QString& status) { say({{"status", status}}); });
-	QObject::connect(&surface, &AideSurface::chatMessage, [](const QString& role, const QString& name, const QString& text) {
-		say({{"chat", QJsonObject{{"role", role}, {"name", name}, {"text", text}}}});
+	using namespace softmax::aide;
+	Aide* aide = surface.aide();
+	QObject::connect(aide, &Aide::connectionChanged, [](const AideConnection& connection) {
+		QJsonObject line{{"status", connection.status}, {"present", connection.present}, {"ready", connection.ready}};
+		if (!connection.workspace.isEmpty()) { line.insert("workspace", connection.workspace); }
+		if (connection.error) { line.insert("error", shown(*connection.error)); }
+		say({{"connection", line}});
 	});
-	QObject::connect(&surface, &AideSurface::chatCleared, [] { say({{"chat_cleared", true}}); });
-	QObject::connect(&surface, &AideSurface::chatBusy, [](bool busy) { say({{"busy", busy}}); });
-	QObject::connect(&surface, &AideSurface::acted, [](const QJsonObject& action, const QJsonObject& answer) {
-		say({{"acted", QJsonObject{{"action", action}, {"answer", answer}}}});
+	QObject::connect(aide, &Aide::errorOccurred, [](const AideError& error) { say({{"error", shown(error)}}); });
+	QObject::connect(aide->chat(), &AideChat::messageAdded, [](const AideMessage& message) { say({{"chat", message.json}}); });
+	QObject::connect(aide->chat(), &AideChat::stateChanged, [](const AideChatState& state) {
+		QJsonObject line{{"busy", state.busy}};
+		if (!state.activity.isEmpty()) { line.insert("activity", state.activity); }
+		if (state.error) { line.insert("error", shown(*state.error)); }
+		say({{"chat_state", line}});
 	});
-	QObject::connect(&surface, &AideSurface::pulled, [](const QJsonObject& query, const QJsonObject& answer) {
-		QJsonObject shown = answer;
-		QJsonObject value = shown.value("value").toObject();
-		if (value.contains("base64"))
+	// A message the cogent did not take: why, so that the script need not wait for an answer to it.
+	QObject::connect(aide->chat(), &AideChat::changed, [aide] {
+		for (const AidePendingMessage& pending : aide->chat()->pending())
 		{
-			value.insert("base64", QString("(%1 characters)").arg(value.value("base64").toString().size()));
-			shown.insert("value", value);
+			if (!pending.error) { continue; }
+			say({{"not_sent", QJsonObject{{"text", pending.text}, {"error", shown(*pending.error)}}}});
+			aide->chat()->discard(pending.id);
+			return;
 		}
-		say({{"pulled", QJsonObject{{"query", query}, {"answer", shown}}}});
+	});
+	QObject::connect(&surface, &AideSurface::acted, [](const QString& actuator, const QJsonObject& args, const AideResult& result) {
+		say({{"acted", QJsonObject{{"actuator", actuator}, {"args", args}, {"answer", shown(result)}}}});
+	});
+	QObject::connect(&surface, &AideSurface::pulled, [](const QString& sensor, const QJsonObject& args, const AideResult& result) {
+		say({{"pulled", QJsonObject{{"sensor", sensor}, {"args", args}, {"answer", shown(result)}}}});
 	});
 
 	QFile input;
@@ -131,11 +166,11 @@ int main(int argc, char** argv)
 			return;
 		}
 		const QJsonObject command = QJsonDocument::fromJson(line).object();
-		if (command.contains("chat")) { surface.sendChat(command.value("chat").toString()); }
+		if (command.contains("chat")) { aide->chat()->send(command.value("chat").toString()); }
 		else if (command.contains("set")) { say({{"set", userSets(command.value("set").toObject())}}); }
 		else if (command.contains("project")) { say({{"project", aide::describeProject(AideDetail::Everything)}}); }
 		else if (command.contains("quit")) { application.quit(); }
-		else { say({{"error", "Not a command: " + QString::fromUtf8(line.trimmed())}}); }
+		else { say({{"error", QJsonObject{{"kind", "invalid"}, {"message", "Not a command: " + QString::fromUtf8(line.trimmed())}}}}); }
 	});
 
 	surface.start();
