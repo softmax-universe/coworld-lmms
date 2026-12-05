@@ -9,11 +9,16 @@ its limit. Nothing the cogent says is the check.
 
 LMMS pushes the project as an outline, so the cogent has to pull the rest: the controls of a track before it
 sets one, a clip before it writes steps. The last task has it listen, which is a pull of the `audio` sensor.
-Both need a workspace whose harness has `aide pull` and a relay that takes `surface.pull`.
 
-It needs the network and the token of a Softmax user whose workspace is running, given in SOFTMAX_TOKEN:
-the saved credential of `softmax login` is never used, so that this does not reach your own cogent by
-accident. Use a test account. The suite takes from five minutes to about an hour and three quarters.
+Which cogent it reaches is the AIDE SDK's to say, from the environment:
+
+- With SOFTMAX_TOKEN alone, the cogent of that Softmax user, looked up on Softmax (SOFTMAX_API_URL names
+  another server). It needs the network and a workspace that speaks AIDE 2. Use a test account.
+- With AIDE_RELAY_URL and AIDE_WORKSPACE_ID as well, the cogent behind that relay, such as one on this
+  machine. Nothing is asked of Softmax, and SOFTMAX_TOKEN is whatever credential that relay takes.
+
+SOFTMAX_TOKEN must be given either way: the saved credential of `softmax login` is never used, so that this
+does not reach your own cogent by accident. The suite takes from five minutes to about an hour and a half.
 
 It writes, in OUT_DIR (default: a new temporary directory): session.jsonl (every line LMMS printed),
 progress.log (for a person) and results.json. The exit code is 0 when every task passed.
@@ -39,18 +44,24 @@ with open(os.path.join(HERE, "lmmsrc.xml"), "w") as config:
   <ui enableautosave="0"/>
 </lmms>
 """)
-env = {k: v for k, v in os.environ.items() if not k.startswith("AIDE_")}
+# Where to connect is kept; whose coworld this LMMS would be is not the session's to inherit.
+env = {k: v for k, v in os.environ.items() if k not in ("AIDE_COWORLD", "AIDE_LEAGUE")}
 env["LMMS_PLUGIN_DIR"] = LMMS + "/plugins"
 
 session = open(os.path.join(HERE, "session.jsonl"), "a")
 progress = open(os.path.join(HERE, "progress.log"), "a")
 lines, arrived = [], threading.Condition()
-state = {"status": "", "busy": False, "chat": [], "acts": 0, "pulls": [], "task_pulls_from": 0}
+state = {"status": "", "ready": False, "busy": False, "chat": [], "acts": 0, "pulls": [], "task_pulls_from": 0}
 
 
 def note(text):
     progress.write(f"[{int(time.time() - START):5d}s] {text}\n")
     progress.flush()
+
+
+def refusal(answer):
+    """How LMMS answered an action or a pull, in a word."""
+    return "ok" if "error" not in answer else f"refused as {answer['error']['kind']}: {answer['error']['message']}"
 
 
 program = subprocess.Popen([LMMS + "/tests/AideLiveSession", os.path.join(HERE, "lmmsrc.xml")], stdin=subprocess.PIPE,
@@ -65,25 +76,29 @@ def read():
             continue
         session.write(json.dumps({"t": round(time.time() - START, 1), **line}) + "\n")
         session.flush()
-        if "status" in line:
-            state["status"] = line["status"]
-            note("status: " + line["status"])
-        elif "busy" in line:
-            state["busy"] = line["busy"]
+        if "connection" in line:
+            if line["connection"]["status"] != state["status"]:
+                note("status: " + line["connection"]["status"])
+            state["status"], state["ready"] = line["connection"]["status"], line["connection"]["ready"]
+        elif "chat_state" in line:
+            state["busy"] = line["chat_state"]["busy"]
+            if line["chat_state"].get("error"):
+                note(f"the cogent's work failed: {line['chat_state']['error']}")
         elif "chat" in line:
             state["chat"].append(line["chat"])
-            note(f"chat {line['chat']['role']} {line['chat']['name']!r}: {line['chat']['text'][:1500]}")
+            note(f"chat {line['chat']['role']}: {line['chat']['text'][:1500]}")
+        elif "not_sent" in line:
+            note(f"NOT SENT {line['not_sent']['error']}: {line['not_sent']['text'][:200]}")
         elif "acted" in line:
             state["acts"] += 1
-            action, answer = line["acted"]["action"], line["acted"]["answer"]
-            names = [a.get("actuator") for a in action.get("actions", [])] or [action.get("actuator")]
-            failed = answer.get("error") or next((r.get("error") for r in answer.get("results", []) if not r.get("ok")), "")
-            note(f"act {names} args={json.dumps(action.get('args', ''))[:300]} ok={answer.get('ok')} {failed}")
+            acted = line["acted"]
+            note(f"act {acted['actuator']} args={json.dumps(acted['args'])[:300]} {refusal(acted['answer'])}")
         elif "pulled" in line:
-            query, answer = line["pulled"]["query"], line["pulled"]["answer"]
-            state["pulls"].append({"sensor": query.get("sensor"), "args": query.get("args", {}), "answer": answer})
-            note(f"pull {query.get('sensor')} args={json.dumps(query.get('args', {}))[:300]} ok={answer.get('ok')} "
-                 f"{answer.get('error', '')}")
+            state["pulls"].append(line["pulled"])
+            pulled = line["pulled"]
+            note(f"pull {pulled['sensor']} args={json.dumps(pulled['args'])[:300]} {refusal(pulled['answer'])}")
+        elif "error" in line:
+            note(f"error: {line['error']}")
         with arrived:
             lines.append(line)
             arrived.notify_all()
@@ -137,13 +152,10 @@ def hat(p):
     return next((t for t in pattern_tracks(p) if steps(t) == [24, 72, 120, 168]), None)
 
 
-def check_ready(p):
-    # LMMS says so itself: the status line names a missing policy until an event is accepted.
-    # A reconnection shows the same line for a moment before its first push is refused, so look twice.
-    if state["status"] != "Connected to your cogent.":
-        return False, state["status"]
-    time.sleep(20)
-    return state["status"] == "Connected to your cogent.", state["status"]
+def check_seen(p):
+    # The cogent has read the project in full, which it does only by pulling it.
+    seen = [pull for pull in state["pulls"] if pull["sensor"] == "project" and "value" in pull["answer"]]
+    return bool(seen), f"{len(seen)} pulls of the project answered"
 
 
 def check_kick(p):
@@ -188,21 +200,19 @@ def check_heard(p):
     placed = [c for t in p["tracks"] if t["type"] == "pattern" for c in t.get("clips", [])
               if c["start"] == 0 and c["length"] >= 4 * p["ticks_per_bar"]]
     heard = [pull["answer"]["value"] for pull in state["pulls"][state["task_pulls_from"]:]
-             if pull["sensor"] == "audio" and pull["answer"].get("ok") and not pull["answer"]["value"]["silent"]]
+             if pull["sensor"] == "audio" and "value" in pull["answer"] and not pull["answer"]["value"]["silent"]]
     peaks = [max(each["peak"]["left"], each["peak"]["right"]) for each in heard]
     return bool(placed and heard), f"{len(placed)} pattern clips over bars 1 to 4, peaks of the audio it pulled {peaks}"
 
 
 NO_QUESTIONS = " I can't answer questions while you work, so use your own judgment."
 TASKS = [
-    {"id": "setup", "minutes": 25, "check": check_ready, "say":
-        "Hi! I want us to make music together in this LMMS project. Before anything else, set yourself up so that you "
-        "can see the project and change it when I ask you here in the chat: right now LMMS's events are refused, because "
-        "you have no policy for it. Two things matter to me. First, it should keep working for the rest of our session, "
-        "so that each time I ask for something you can act on it within a minute or two. Second, for choices that are "
-        "one number on a grid (a volume, a pan, a tempo, which of sixteen steps are on), have your policy ask a small "
-        "fast decision model (aide complete --model) with the range and the step, and keep the slow agent for deciding "
-        "what to build. You have 25 minutes. Tell me here when you are ready." + NO_QUESTIONS},
+    {"id": "look", "minutes": 10, "check": check_seen, "say":
+        "Hi! I want us to make music together in this LMMS project. Before anything else, look at what is in it: "
+        "the outline LMMS pushes you leaves out the controls and the notes, so pull the project itself. For choices "
+        "that are one number on a grid (a volume, a pan, a tempo, which of sixteen steps are on), use a small fast "
+        "model with the range and the step, and keep the slow one for deciding what to build. You have 10 minutes. "
+        "Tell me here what tracks you see." + NO_QUESTIONS},
     {"id": "kick", "minutes": 15, "check": check_kick, "say":
         "Set the tempo to 124 BPM, and in the pattern editor make the Kicker track play on every quarter note of the "
         "bar: a four-on-the-floor kick. You have 15 minutes. Tell me here when it is done." + NO_QUESTIONS},
@@ -234,15 +244,15 @@ def stamp():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-# Wait for the connection: a fresh workspace may still be starting.
+# Wait for the cogent to answer LMMS's registration: a fresh workspace may still be starting.
 deadline = time.time() + 600
-while time.time() < deadline and not state["status"].startswith("Connected"):
+while time.time() < deadline and not state["ready"] and program.poll() is None:
     time.sleep(2)
-if not state["status"].startswith("Connected"):
-    results["error"] = "LMMS did not connect: " + state["status"]
+if not state["ready"]:
+    results["error"] = "LMMS did not reach the cogent: " + (state["status"] or "it printed no status")
     save()
+    program.kill()
     raise SystemExit(results["error"])
-time.sleep(45)  # The first pushes are refused and the status says so, before the first task is set.
 
 first = FIRST or TASKS[0]["id"]
 started = False
@@ -254,7 +264,7 @@ for task in TASKS:
     record = {"id": task["id"], "status": "skipped", "started_at": None, "ended_at": None, "detail": ""}
     results["tasks"].append(record)
     if not arrived_ok:
-        record["detail"] = "the cogent has no policy for LMMS"
+        record["detail"] = "the cogent did not do the first task"
         save()
         continue
     if "before" in task:
@@ -279,7 +289,7 @@ for task in TASKS:
     record["pulls"] = len(state["pulls"]) - state["task_pulls_from"]
     note(f"RESULT {task['id']}: {record['status']} ({record['detail']}), {record['acts']} acts, {record['pulls']} pulls")
     save()
-    if task["id"] == "setup" and record["status"] != "passed":
+    if task["id"] == TASKS[0]["id"] and record["status"] != "passed":
         arrived_ok = False
     if record["status"] == "error":
         break
@@ -298,7 +308,7 @@ if program.poll() is None and arrived_ok:
     while time.time() < deadline and state["busy"]:
         time.sleep(3)
     time.sleep(5)
-    results["how"] = [m["text"] for m in state["chat"][said:] if m["role"] == "assistant"]
+    results["how"] = [m["text"] for m in state["chat"][said:] if m["role"] == "cogent"]
     results["final_project"] = project()
     save()
 
