@@ -31,6 +31,7 @@
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QTextBrowser>
+#include <QTextTable>
 #include <QtTest>
 
 #include "AideChatView.h"
@@ -341,6 +342,31 @@ private slots:
 		QTest::keyClick(input, Qt::Key_Return);
 		QVERIFY(QTest::qWaitFor([&] { return m_cogent->messages().size() == 3; }, 3000));
 		QVERIFY(QTest::qWaitFor([&] { return input->placeholderText() == "Write to your cogent..."; }, 3000));
+
+		// Each message is a row of two cells: the one that holds it, and the space beside it.
+		QList<QTextTable*> rows;
+		for (QTextFrame* frame : messages->document()->rootFrame()->childFrames())
+		{
+			if (auto* table = qobject_cast<QTextTable*>(frame)) { rows.append(table); }
+		}
+		QCOMPARE(rows.size(), 3);
+		const auto side = [](QTextTable* row) {
+			return row->cellAt(0, 0).firstCursorPosition().block().text().isEmpty() ? 1 : 0;
+		};
+		const auto colour = [&side](QTextTable* row) { return row->cellAt(0, side(row)).format().background().color(); };
+		// The user's on the right and the cogent's on the left, each in a colour of its own.
+		QCOMPARE(side(rows.at(0)), 1);
+		QCOMPARE(side(rows.at(1)), 0);
+		QCOMPARE(side(rows.at(2)), 1);
+		QCOMPARE(colour(rows.at(0)), colour(rows.at(2)));
+		QVERIFY(colour(rows.at(0)) != colour(rows.at(1)));
+		// Neither is the panel's own colour, and the text can be read on both.
+		const QColor text = messages->palette().color(QPalette::Text);
+		for (QTextTable* row : rows)
+		{
+			QVERIFY(colour(row) != messages->palette().color(QPalette::Base));
+			QVERIFY(std::abs(colour(row).lightness() - text.lightness()) > 90);
+		}
 	}
 
 	void theValueIsSmall()

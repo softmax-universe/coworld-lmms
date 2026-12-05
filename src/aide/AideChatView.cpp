@@ -44,6 +44,18 @@ namespace lmms::gui
 using softmax::aide::Aide;
 using softmax::aide::AideChat;
 
+namespace
+{
+
+// `share` of the way from one colour to the other.
+QColor mixed(const QColor& from, const QColor& to, double share)
+{
+	return QColor::fromRgbF(from.redF() + (to.redF() - from.redF()) * share,
+		from.greenF() + (to.greenF() - from.greenF()) * share, from.blueF() + (to.blueF() - from.blueF()) * share);
+}
+
+} // namespace
+
 AideChatView::AideChatView(AideSurface* surface) :
 	m_aide(surface->aide()),
 	m_messages(new QTextBrowser(this)),
@@ -87,13 +99,22 @@ AideChatView::AideChatView(AideSurface* surface) :
 void AideChatView::draw()
 {
 	const AideChat* chat = m_aide->chat();
-	const auto paragraph = [](const QString& who, const QString& text, const QString& note = {}) {
-		return QString("<p><b>%1</b><br>%2%3</p>").arg(who.toHtmlEscaped(), text.toHtmlEscaped().replace("\n", "<br>"), note);
+	// Told apart at a glance: the user's messages on the right, in the colour of a selection, and the
+	// cogent's on the left, a shade off the panel's own. Both are taken from the theme LMMS wears.
+	const QPalette colors = m_messages->palette();
+	const auto paragraph = [&colors](bool user, const QString& text, const QString& note = {}) {
+		const QColor back = mixed(colors.color(QPalette::Base),
+			colors.color(user ? QPalette::Highlight : QPalette::Text), user ? 0.4 : 0.1);
+		const QString said = QString("<td bgcolor=\"%1\"><b>%2</b><br>%3%4</td>").arg(back.name(),
+			(user ? tr("You") : tr("Cogent")).toHtmlEscaped(), text.toHtmlEscaped().replace("\n", "<br>"), note);
+		const QString space = "<td width=\"15%\"></td>";
+		return QString("<table width=\"100%\" cellspacing=\"0\" cellpadding=\"7\"><tr>%1%2</tr></table>")
+			.arg(user ? space : said, user ? said : space);
 	};
 	QString html;
 	for (const auto& message : chat->messages())
 	{
-		html += paragraph(message.role == "user" ? tr("You") : tr("Cogent"), message.text);
+		html += paragraph(message.role == "user", message.text);
 	}
 	for (const auto& unsent : chat->pending())
 	{
@@ -101,7 +122,7 @@ void AideChatView::draw()
 			: QString("%1 <a href=\"retry:%2\">%3</a> · <a href=\"discard:%2\">%4</a>").arg(
 				tr("Not sent: %1").arg(unsent.error->message).toHtmlEscaped(), unsent.id,
 				tr("Send again").toHtmlEscaped(), tr("Discard").toHtmlEscaped());
-		html += paragraph(tr("You"), unsent.text, "<br><i>" + note + "</i>");
+		html += paragraph(true, unsent.text, "<br><i>" + note + "</i>");
 	}
 	m_messages->setHtml(html);
 	m_messages->verticalScrollBar()->setValue(m_messages->verticalScrollBar()->maximum());
