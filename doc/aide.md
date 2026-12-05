@@ -45,7 +45,7 @@ Sign-in is the SDK's: LMMS uses the credential that `softmax login` saved in `~/
 | `src/aide/AideView.cpp` | The `view` sensor: the open windows and what is selected in them. |
 | `src/aide/AideActuators.cpp` | Registers the actuators. |
 | `src/aide/AideDescribe.{h,cpp}` | The project as JSON. |
-| `src/aide/AideChatView.{h,cpp}` | The chat window. |
+| `src/aide/AideChatView.{h,cpp}` | The chat window. The user's messages are on the right in the theme's selection colour, the cogent's on the left. On each connection the chat is read back from the workspace, the newest thousand records of it, oldest at the top. |
 
 The parts of LMMS offer what they have with closures:
 

@@ -22,6 +22,7 @@
  *
  */
 
+#include <QSignalSpy>
 #include <QtTest>
 #include <cmath>
 
@@ -143,6 +144,36 @@ private slots:
 		// A knob that was touched and not moved is no action.
 		track->panningModel()->addJournalCheckPoint();
 		QCOMPARE(actions().size(), 0);
+	}
+
+	void theChatIsReadBackFromItsStart()
+	{
+		QSignalSpy cleared(m_surface, &AideSurface::chatCleared);
+		QSignalSpy told(m_surface, &AideSurface::chatMessage);
+		const auto record = [](int sequence, const QString& role, const QString& text, const QString& kind = "message") {
+			return QJsonObject{{"sequence", sequence}, {"kind", kind},
+				{"message", QJsonObject{{"role", role}, {"content", text}}}};
+		};
+		// As the harness answers `chat.history`: the newest page first, each page oldest first, with the
+		// cursor of the page before it.
+		QCOMPARE(m_surface->takeHistory({{"items", QJsonArray{record(4, "user", "four"), record(5, "assistant", "five")}},
+			{"next_cursor", "4"}}), QString("4"));
+		// Nothing is shown until the chat is whole.
+		QCOMPARE(cleared.size(), 0);
+		QCOMPARE(told.size(), 0);
+		QCOMPARE(m_surface->takeHistory({{"items", QJsonArray{record(1, "user", "one"), record(2, "assistant", "two"),
+			record(3, "assistant", "carry on", "continuation")}}, {"next_cursor", QJsonValue()}}), QString());
+		QCOMPARE(cleared.size(), 1);
+		QStringList shown;
+		for (const auto& each : told) { shown.append(each.at(0).toString() + " " + each.at(2).toString()); }
+		// The oldest at the top, and not the harness's own word to the agent.
+		QCOMPARE(shown, (QStringList{"user one", "assistant two", "user four", "assistant five"}));
+
+		// A chat read again starts over: nothing of the last reading is shown twice.
+		told.clear();
+		QCOMPARE(m_surface->takeHistory({{"items", QJsonArray{record(6, "user", "six")}}, {"next_cursor", QJsonValue()}}), QString());
+		QCOMPARE(told.size(), 1);
+		QCOMPARE(cleared.size(), 2);
 	}
 
 	void whatTheCogentSetsIsNotReportedAsTheUsers()
