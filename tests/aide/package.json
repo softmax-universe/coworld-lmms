@@ -2,13 +2,14 @@
   "name": "coworld-lmms-aide-tests",
   "private": true,
   "type": "module",
-  "description": "A scripted cogent that drives a real LMMS over the AIDE relay protocol",
+  "description": "A scripted cogent that drives a real LMMS over AIDE 2, with the AIDE SDK's test peer",
   "scripts": {
     "test": "node scripted-cogent.mjs"
   },
   "dependencies": {
-    "ajv": "^8.17.1",
-    "ajv-formats": "^3.0.1",
     "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }

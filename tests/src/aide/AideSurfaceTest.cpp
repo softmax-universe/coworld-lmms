@@ -27,6 +27,7 @@
 
 #include "AideDescribe.h"
 #include "AideSurface.h"
+#include "AideTestCogent.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
@@ -35,52 +36,49 @@
 #include "ProjectJournal.h"
 #include "Song.h"
 #include "lmmsconfig.h"
+#include "lmmsversion.h"
 
 using namespace lmms;
 
-// The surface is never connected here: these tests are of what it gathers
-// from LMMS, not of the relay. tests/aide/scripted-cogent.mjs is the test
-// of a running LMMS against a relay.
+// LMMS's engine and its AIDE surface, connected to a cogent that lives in
+// this test (AideTestCogent.h). Everything is asked and seen as a cogent
+// asks and sees it, over the SDK's real connection, so these tests are of
+// what LMMS registers and how it answers. The protocol itself is the SDK's
+// to test, and tests/aide/scripted-cogent.mjs runs a whole LMMS against the
+// SDK's own peer.
 class AideSurfaceTest : public QObject
 {
 	Q_OBJECT
 private:
+	AideTestCogent* m_cogent = nullptr;
 	AideSurface* m_surface = nullptr;
+	qsizetype m_told = 0;
 
-	// The user's actions gathered since the last call, after the watcher's next look.
+	// The user's actions the cogent was told of since the last call, after the watcher's next looks.
 	QJsonArray actions()
 	{
-		const auto before = m_surface->pendingEvents("user_action").size();
 		QTest::qWait(1200);
+		const QJsonArray all = m_cogent->events("user_action");
 		QJsonArray fresh;
-		const QJsonArray all = m_surface->pendingEvents("user_action");
-		for (auto index = before; index < all.size(); ++index) { fresh.append(all.at(index)); }
+		for (auto index = m_told; index < all.size(); ++index) { fresh.append(all.at(index)); }
+		m_told = all.size();
 		return fresh;
 	}
 
 	QJsonObject actuate(const QString& actuator, const QJsonObject& args)
 	{
-		const QJsonObject answer = m_surface->act({{"kind", "actuate"}, {"actuator", actuator}, {"args", args}});
-		if (!answer.value("ok").toBool()) { qWarning() << actuator << answer; }
-		return answer.value("result").toObject();
-	}
-
-	// What a `surface.pull` of this sensor is answered with, when the answer comes.
-	QJsonObject pull(const QString& sensor, const QJsonObject& args = {})
-	{
-		QJsonObject answer;
-		const QString rejected = m_surface->pull({{"sensor", sensor}, {"args", args}},
-			[&answer](const QJsonObject& reading) { answer = reading; });
-		if (!rejected.isEmpty()) { return {{"rejected", rejected}}; }
-		if (!QTest::qWaitFor([&answer] { return !answer.isEmpty(); }, 30000)) { return {{"rejected", "No answer."}}; }
-		return answer;
+		const QJsonObject answer = m_cogent->act(actuator, args);
+		if (!answer.contains("result")) { qWarning() << actuator << answer; }
+		// An action's answer holds what the actuator said as `result`.
+		return answer.value("result").toObject().value("result").toObject();
 	}
 
 	QJsonObject pulled(const QString& sensor, const QJsonObject& args = {})
 	{
-		const QJsonObject answer = pull(sensor, args);
-		if (!answer.value("ok").toBool()) { qWarning() << sensor << args << answer; }
-		return answer.value("value").toObject();
+		const QJsonObject answer = m_cogent->pull(sensor, args);
+		if (!answer.contains("result")) { qWarning() << sensor << args << answer; }
+		// A pull's answer holds the reading as `value`.
+		return answer.value("result").toObject().value("value").toObject();
 	}
 
 	// A track with a clip from the start of the song that holds these notes.
@@ -92,11 +90,21 @@ private:
 		return {{"track", track.value("id")}, {"clip", clip.value("id")}};
 	}
 
+	static QJsonObject named(const QJsonArray& tracks, const QString& name)
+	{
+		for (const QJsonValue track : tracks) { if (track.toObject().value("name") == name) { return track.toObject(); } }
+		return {};
+	}
+
 private slots:
 	void initTestCase()
 	{
 		// The plugins of this build, unless the caller names others.
 		if (!qEnvironmentVariableIsSet("LMMS_PLUGIN_DIR")) { qputenv("LMMS_PLUGIN_DIR", AIDE_TEST_PLUGIN_DIR); }
+		qputenv("AIDE_COWORLD", "cow_lmms");
+		qputenv("AIDE_LEAGUE", "league_test");
+		// Before the surface: where it connects is read when it is made.
+		m_cogent = new AideTestCogent;
 		// As main() does: a render plays notes.
 		NotePlayHandleManager::init();
 		Engine::init(true);
@@ -104,13 +112,53 @@ private slots:
 		m_surface = new AideSurface(this);
 		registerAideSensors(*m_surface);
 		registerAideActuators(*m_surface);
+		m_surface->start();
+		QVERIFY(m_cogent->greeted());
+		QVERIFY(m_cogent->subscribe("user_action").contains("result"));
+		QVERIFY(m_cogent->subscribe("project").contains("result"));
 	}
 
 	void cleanupTestCase()
 	{
 		delete m_surface;
+		delete m_cogent;
 		Engine::destroy();
 		NotePlayHandleManager::free();
+	}
+
+	void lmmsSaysWhatItIsAndWhatItHas()
+	{
+		QCOMPARE(m_cogent->path(), QString("/v2/workspaces/ws_test/aide/2/frontend"));
+		QCOMPARE(m_cogent->firstFrame().value("auth").toObject().value("token").toString(), QString("test-credential"));
+		const QJsonObject hello = m_cogent->hello();
+		QCOMPARE(hello.value("app").toObject(), (QJsonObject{{"id", "lmms"}, {"name", "LMMS"}, {"version", LMMS_VERSION}, {"kind", "native"}}));
+		QCOMPARE(hello.value("coworld").toObject(), (QJsonObject{{"id", "cow_lmms"}, {"league", "league_test"}}));
+		QVERIFY(hello.value("guide").toString().contains("LMMS"));
+
+		// Without LMMS's window there is no `view`.
+		QCOMPARE(m_cogent->registered("sensors"), (QStringList{"project", "transport", "user_action", "levels", "library", "audio"}));
+		const QJsonObject project = m_cogent->registration("sensors", "project");
+		QCOMPARE(project.value("subscribe").toObject(), (QJsonObject{{"reports", "state"}, {"min_interval_ms", 250}}));
+		QVERIFY(project.value("pull").toObject().value("args").toObject().value("properties").toObject().contains("bars"));
+		// Every argument of a pull of the project may be left out.
+		QVERIFY(!project.value("pull").toObject().value("args").toObject().contains("required"));
+		QCOMPARE(m_cogent->registration("sensors", "user_action").value("subscribe").toObject().value("reports").toString(), QString("events"));
+		QVERIFY(!m_cogent->registration("sensors", "transport").contains("pull"));
+		QVERIFY(!m_cogent->registration("sensors", "audio").contains("subscribe"));
+		QVERIFY(m_cogent->registration("sensors", "audio").contains("pull"));
+
+		const QStringList actuators = m_cogent->registered("actuators");
+		QCOMPARE(actuators.size(), 27);
+		for (const char* each : {"set_control", "set_controls", "transport", "add_track", "set_notes", "add_effect", "undo", "open_project"})
+		{
+			QVERIFY2(actuators.contains(each), each);
+		}
+		const QJsonObject args = m_cogent->registration("actuators", "add_track").value("args").toObject();
+		QCOMPARE(args.value("type").toString(), QString("object"));
+		QCOMPARE(args.value("required").toArray(), QJsonArray{"type"});
+		QVERIFY(args.value("properties").toObject().value("type").toObject().value("enum").toArray().contains("instrument"));
+		// Whether an argument may be left out is said by `required`, as JSON Schema says it.
+		QVERIFY(!args.value("properties").toObject().value("name").toObject().contains("optional"));
 	}
 
 	void aKnobTheUserTurnsIsReportedWithItsOldValue()
@@ -184,9 +232,8 @@ private slots:
 		QCOMPARE(moved.at(0).toObject().value("object").toObject().value("start").toInt(), 192);
 		midi->movePosition(TimePos(384));
 		// Told while the user may still be at it, not a second later.
-		const auto before = m_surface->pendingEvents("user_action").size();
-		QVERIFY(QTest::qWaitFor([&] { return m_surface->pendingEvents("user_action").size() > before; }, 700));
-		QCOMPARE(actions().size(), 0);
+		QVERIFY(QTest::qWaitFor([&] { return m_cogent->events("user_action").size() > m_told; }, 700));
+		QCOMPARE(actions().size(), 1);
 
 		// What the cogent does to the clip the user has just moved is not the user's.
 		actuate("set_notes", {{"clip", clip.value("id")}, {"notes", QJsonArray{QJsonObject{{"pos", 0}, {"len", 48}, {"key", 60}}}}});
@@ -195,22 +242,29 @@ private slots:
 
 	void theProjectIsPushedAsAnOutlineAndPulledForTheRest()
 	{
+		const auto pushes = m_cogent->senses("project").size();
+		QVERIFY(pushes > 0);
 		// A note in each of bars 1, 2 and 3.
 		const QJsonObject made = trackWithNotes("Lead", {QJsonObject{{"pos", 0}, {"len", 48}, {"key", 60}},
 			QJsonObject{{"pos", 192}, {"len", 48}, {"key", 62}}, QJsonObject{{"pos", 384}, {"len", 48}, {"key", 64}}});
-		const auto named = [](const QJsonArray& tracks, const QString& name) {
-			for (const QJsonValue track : tracks) { if (track.toObject().value("name") == name) { return track.toObject(); } }
-			return QJsonObject();
-		};
 
-		const QJsonObject outline = m_surface->readSensor("project").toObject();
+		// What the cogent changed is pushed to it, as what anybody changes is.
+		QVERIFY(QTest::qWaitFor([&] {
+			return named(m_cogent->newest("project").value("tracks").toArray(), "Lead").value("clip_count").toInt() == 1;
+		}, 3000));
+		const QJsonObject outline = m_cogent->newest("project");
+		QCOMPARE(outline, aide::describeProject(AideDetail::Outline));
 		QCOMPARE(outline.value("detail").toString(), QString("outline"));
 		const QJsonObject outlined = named(outline.value("tracks").toArray(), "Lead");
 		QCOMPARE(outlined.value("id"), made.value("track"));
-		QCOMPARE(outlined.value("clip_count").toInt(), 1);
 		QVERIFY(!outlined.contains("controls"));
 		QVERIFY(!outlined.contains("clips"));
 		QVERIFY(!outline.value("mixer").toArray().at(0).toObject().contains("effects"));
+		// Each push counts on from the last, and a project that rests is not pushed again.
+		const QList<QJsonObject> pushed = m_cogent->senses("project");
+		for (qsizetype index = 0; index < pushed.size(); ++index) { QCOMPARE(pushed.at(index).value("seq").toInt(), int(index) + 1); }
+		QTest::qWait(700);
+		QCOMPARE(m_cogent->senses("project").size(), pushed.size());
 
 		// Without arguments: everything.
 		const QJsonObject everything = pulled("project");
@@ -249,30 +303,53 @@ private slots:
 		QCOMPARE(counted.value("clips").toArray().at(0).toObject().value("note_count").toInt(), 3);
 		QVERIFY(counted.contains("controls"));
 		QVERIFY(!pulled("project", {{"track", made.value("track")}, {"detail", "no_controls"}}).contains("controls"));
-
-		// A sensor without arguments is pulled for what it pushes.
-		QCOMPARE(pulled("transport").value("playing").toBool(), false);
 	}
 
-	void aPullThatCannotBeAnsweredSaysWhy()
+	void theTransportAndTheLibraryAreSubscribedTo()
 	{
-		const auto error = [this](const QString& sensor, const QJsonObject& args) {
-			const QJsonObject answer = pull(sensor, args);
-			return answer.value("ok").toBool(true) ? QString() : answer.value("error").toString();
+		QVERIFY(m_cogent->subscribe("transport").contains("result"));
+		QVERIFY(QTest::qWaitFor([&] { return !m_cogent->senses("transport").isEmpty(); }, 3000));
+		QCOMPARE(m_cogent->newest("transport").value("playing").toBool(true), false);
+		// Wherever the cogent leaves the position, the newest push says so.
+		actuate("transport", {{"action", "stop"}, {"position", 96}});
+		QVERIFY(QTest::qWaitFor([&] { return m_cogent->newest("transport") == aide::describeTransport(); }, 3000));
+		QVERIFY(m_cogent->unsubscribe("transport").contains("result"));
+
+		QVERIFY(m_cogent->subscribe("library").contains("result"));
+		QVERIFY(QTest::qWaitFor([&] { return !m_cogent->senses("library").isEmpty(); }, 3000));
+		QCOMPARE(m_cogent->newest("library"), aide::describeLibrary());
+		QVERIFY(m_cogent->unsubscribe("library").contains("result"));
+	}
+
+	void whatCannotBeDoneOrReadSaysWhy()
+	{
+		const auto refused = [this](const QString& sensor, const QJsonValue& args, const QString& kind, const QString& why) {
+			const QJsonObject answer = m_cogent->request("pull", {{"sensor", sensor}, {"args", args}});
+			const bool so = AideTestCogent::kindOf(answer) == kind && AideTestCogent::whyOf(answer).contains(why);
+			if (!so) { qWarning() << sensor << args << answer; }
+			return so;
 		};
-		QVERIFY(error("spectrum", {}).contains("no sensor named spectrum"));
-		QVERIFY(error("user_action", {}).contains("nothing to pull"));
-		QVERIFY(error("project", {{"track", 987654321}}).contains("id of a track"));
-		QVERIFY(error("project", {{"track", 1}, {"clip", 2}}).contains("Name one of"));
-		QVERIFY(error("project", {{"bars", QJsonArray{0, 2}}}).contains("counted from 1"));
-		QVERIFY(error("project", {{"detail", "all"}}).contains("`detail` is one of"));
-		QVERIFY(error("project", {{"tracks", 1}}).contains("not `tracks`"));
-		QVERIFY(error("audio", {{"mixer_channel", 99}}).contains("index of a mixer channel"));
-		// Not a pull at all: refused, and answered nothing.
-		bool answered = false;
-		QVERIFY(!m_surface->pull({{"args", QJsonObject()}}, [&answered](const QJsonObject&) { answered = true; }).isEmpty());
-		QVERIFY(!m_surface->pull({{"sensor", "project"}, {"args", 3}}, [&answered](const QJsonObject&) { answered = true; }).isEmpty());
-		QVERIFY(!answered);
+		QVERIFY(refused("spectrum", QJsonObject(), "not_found", "spectrum"));
+		// Subscribed to, not pulled.
+		QVERIFY(refused("user_action", QJsonObject(), "not_found", "user_action"));
+		QVERIFY(refused("transport", QJsonObject(), "not_found", "transport"));
+		QVERIFY(refused("project", QJsonObject{{"track", 987654321}}, "invalid", "id of a track"));
+		QVERIFY(refused("project", QJsonObject{{"track", 1}, {"clip", 2}}, "invalid", "Name one of"));
+		QVERIFY(refused("project", QJsonObject{{"bars", QJsonArray{0, 2}}}, "invalid", "counted from 1"));
+		QVERIFY(refused("project", QJsonObject{{"detail", "all"}}, "invalid", "`detail` is one of"));
+		QVERIFY(refused("project", QJsonObject{{"tracks", 1}}, "invalid", "not `tracks`"));
+		QVERIFY(refused("project", 3, "invalid", "`args` is an object"));
+		QVERIFY(refused("audio", QJsonObject{{"mixer_channel", 99}}, "invalid", "index of a mixer channel"));
+		// Pulled, not subscribed to.
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->subscribe("audio")), QString("not_found"));
+
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("make_coffee", {})), QString("not_found"));
+		// LMMS answered `configure_sensor` once. A cogent subscribes and unsubscribes instead.
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("configure_sensor", {{"sensor", "levels"}, {"enabled", false}})), QString("not_found"));
+		const QJsonObject unknown = m_cogent->act("set_control", {{"id", 987654321}, {"value", 1}});
+		QCOMPARE(AideTestCogent::kindOf(unknown), QString("invalid"));
+		QVERIFY(!AideTestCogent::whyOf(unknown).isEmpty());
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->request("act", {{"actuator", "add_track"}, {"args", 3}})), QString("invalid"));
 	}
 
 	void someBarsOfAMixerChannelAreHeard()
@@ -291,7 +368,6 @@ private slots:
 		song->setPlayPos(96, Song::PlayMode::Song);
 		// Setting the channel here, in the user's place, is told as the user's: after that, nothing is.
 		actions();
-		const auto told = m_surface->pendingEvents("user_action").size();
 
 		const QJsonObject heard = pulled("audio", {{"mixer_channel", channel}, {"bars", QJsonArray{1, 1}}});
 #ifdef LMMS_HAVE_OGGVORBIS
@@ -325,30 +401,54 @@ private slots:
 		QCOMPARE(song->isPlaying(), false);
 		QCOMPARE(song->isExporting(), false);
 		QCOMPARE(song->getPlayPos(Song::PlayMode::Song).getTicks(), 96);
-		QTest::qWait(1200);
-		QCOMPARE(m_surface->pendingEvents("user_action").size(), told);
+		QCOMPARE(actions().size(), 0);
 
 		// Too much to return is refused, not cut short, and so is a render over what the user hears.
-		QVERIFY(pull("audio", {{"bars", QJsonArray{1, 60}}}).value("error").toString().contains("Ask for fewer bars"));
+		QJsonObject answer = m_cogent->pull("audio", {{"bars", QJsonArray{1, 60}}});
+		QCOMPARE(AideTestCogent::kindOf(answer), QString("invalid"));
+		QVERIFY(AideTestCogent::whyOf(answer).contains("Ask for fewer bars"));
 		song->playSong();
-		QVERIFY(pull("audio", {{"bars", QJsonArray{1, 1}}}).value("error").toString().contains("LMMS is playing"));
+		answer = m_cogent->pull("audio", {{"bars", QJsonArray{1, 1}}});
+		QCOMPARE(AideTestCogent::kindOf(answer), QString("busy"));
+		QVERIFY(AideTestCogent::whyOf(answer).contains("LMMS is playing"));
 		song->stop();
 	}
 
 	void nothingIsChangedWhileAReadingIsMade()
 	{
-		QJsonObject answer;
-		QVERIFY(m_surface->pull({{"sensor", "audio"}, {"args", QJsonObject{{"bars", QJsonArray{1, 2}}}}},
-			[&answer](const QJsonObject& reading) { answer = reading; }).isEmpty());
-		QVERIFY(m_surface->reading());
-		const QJsonObject refused = m_surface->act({{"kind", "actuate"}, {"actuator", "add_track"},
-			{"args", QJsonObject{{"type", "instrument"}}}});
-		QCOMPARE(refused.value("ok").toBool(), false);
-		QVERIFY(refused.value("error").toString().contains("making a reading"));
-		QVERIFY(pull("audio", {{"bars", QJsonArray{1, 1}}}).value("error").toString().contains("rendering already"));
-		QVERIFY(QTest::qWaitFor([&answer] { return !answer.isEmpty(); }, 30000));
-		QVERIFY(answer.value("ok").toBool());
+		const int tracks = Engine::getSong()->tracks().size();
+		// One after the other, without waiting: the render is under way when the next two arrive.
+		const QString render = m_cogent->post("pull", {{"sensor", "audio"}, {"args", QJsonObject{{"bars", QJsonArray{1, 2}}}}});
+		const QString change = m_cogent->post("act", {{"actuator", "add_track"}, {"args", QJsonObject{{"type", "instrument"}}}});
+		const QString another = m_cogent->post("pull", {{"sensor", "audio"}, {"args", QJsonObject{{"bars", QJsonArray{1, 1}}}}});
+
+		const QJsonObject refused = m_cogent->answer(change);
+		QCOMPARE(AideTestCogent::kindOf(refused), QString("busy"));
+		QVERIFY(AideTestCogent::whyOf(refused).contains("making a reading"));
+		// Worth sending again, and when.
+		QCOMPARE(refused.value("error").toObject().value("data").toObject().value("retry_after_ms").toInt(), 1000);
+		const QJsonObject second = m_cogent->answer(another);
+		QCOMPARE(AideTestCogent::kindOf(second), QString("busy"));
+		QVERIFY(AideTestCogent::whyOf(second).contains("rendering already"));
+		QVERIFY(m_cogent->answer(render).value("result").toObject().value("value").toObject().contains("base64"));
 		QVERIFY(!m_surface->reading());
+		QCOMPARE(int(Engine::getSong()->tracks().size()), tracks);
+		// Sent again, it is done.
+		QVERIFY(m_cogent->act("add_track", {{"type", "instrument"}}).contains("result"));
+	}
+
+	void theChatIsTheSdks()
+	{
+		softmax::aide::AideChat* chat = m_surface->aide()->chat();
+		QVERIFY(m_surface->aide()->connection().ready);
+		QCOMPARE(chat->thread(), QString("thread_test"));
+		m_cogent->say("Which track?", true);
+		QVERIFY(QTest::qWaitFor([&] { return chat->messages().size() == 1; }, 3000));
+		QVERIFY(chat->messages().last().asks);
+		chat->send("The bass.");
+		QVERIFY(QTest::qWaitFor([&] { return chat->messages().size() == 2 && chat->pending().isEmpty(); }, 3000));
+		QCOMPARE(chat->messages().last().role, QString("user"));
+		QCOMPARE(m_cogent->messages().last().toObject().value("text").toString(), QString("The bass."));
 	}
 };
 

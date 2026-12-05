@@ -53,24 +53,25 @@ class AideWatcher : public QObject
 public:
 	explicit AideWatcher(AideSurface& surface) :
 		QObject(&surface),
-		m_surface(surface)
+		m_surface(surface),
+		m_aide(*surface.aide())
 	{
 		Engine::projectJournal()->setCheckPointObserver([this](JournallingObject* object) { checkPointed(object); });
 		Song* song = Engine::getSong();
 		// A reading the cogent pulled may play the song where nobody hears it:
 		// what moves then is not news.
-		const auto changed = [this] { if (!m_surface.reading()) { m_surface.sensorChanged("project"); } };
-		const auto moved = [this] { if (!m_surface.reading()) { m_surface.sensorChanged("transport"); } };
+		const auto changed = [this] { if (!m_surface.reading()) { m_aide.sensorChanged("project"); } };
+		const auto moved = [this] { if (!m_surface.reading()) { m_aide.sensorChanged("transport"); } };
 		connect(song, &Song::projectLoaded, this, [this] {
 			// Every id is new: nothing seen before the load is worth telling.
 			m_edited.clear();
 			m_watched.clear();
-			m_surface.sensorChanged("project");
+			m_aide.sensorChanged("project");
 		});
 		// Not every actuator leaves a checkpoint: the mixer and the transport have none.
 		connect(&m_surface, &AideSurface::acted, this, [this] {
-			m_surface.sensorChanged("project");
-			m_surface.sensorChanged("transport");
+			m_aide.sensorChanged("project");
+			m_aide.sensorChanged("transport");
 			// What the cogent changed of an object the user has just edited is not the user's doing.
 			lookAgain();
 		});
@@ -95,8 +96,7 @@ public:
 private:
 	// How often the user's edits are gathered, and for how many ticks a control is watched after it last moved.
 	static constexpr int TickMs = 250;
-	static constexpr int TicksPerSecond = 1000 / TickMs;
-	static constexpr int TicksWatched = 3 * TicksPerSecond;
+	static constexpr int TicksWatched = 3 * 1000 / TickMs;
 
 	struct Edit
 	{
@@ -116,7 +116,7 @@ private:
 	// Called before the object changes.
 	void checkPointed(JournallingObject* object)
 	{
-		m_surface.sensorChanged("project");
+		m_aide.sensorChanged("project");
 		if (m_surface.cogentActing() || Engine::getSong()->isLoadingProject()) { return; }
 		const auto id = object->id();
 		if (m_edited.contains(id)) { return; }
@@ -134,7 +134,7 @@ private:
 	{
 		QJsonObject event{{"change", change}, {"object", described}};
 		if (before) { event.insert("before", *before); }
-		m_surface.sensorEvent("user_action", event);
+		m_aide.sensorEvent("user_action", event);
 	}
 
 	// Takes every watched object as it is now for what the user was told of it.
@@ -161,7 +161,7 @@ private:
 			if (!object)
 			{
 				m_watched.remove(edit.key());
-				m_surface.sensorEvent("user_action", {{"change", "removed"},
+				m_aide.sensorEvent("user_action", QJsonObject{{"change", "removed"},
 					{"object", QJsonObject{{"id", static_cast<qint64>(edit.key())}, {"kind", edit->kind}}}});
 				continue;
 			}
@@ -217,7 +217,7 @@ private:
 			{
 				watch->ticksLeft = TicksWatched;
 				// The checkpoint said so when the edit started; this is how it went on.
-				m_surface.sensorChanged("project");
+				m_aide.sensorChanged("project");
 			}
 			else if (--watch->ticksLeft <= 0)
 			{
@@ -228,18 +228,17 @@ private:
 		}
 		if (Engine::getSong()->isPlaying() && !m_surface.reading())
 		{
-			// The position moves all the time: once a second says where it is. A cogent that
-			// wants it at one moment pulls it.
-			if (++m_tick % TicksPerSecond == 0) { m_surface.sensorChanged("transport"); }
-			// The levels are held to their own interval, which the cogent sets.
-			m_surface.sensorChanged("levels");
+			// The position and the levels move all the time. Each is read, while the cogent is
+			// subscribed to it, no more often than the interval the cogent asked for.
+			m_aide.sensorChanged("transport");
+			m_aide.sensorChanged("levels");
 		}
 	}
 
 	AideSurface& m_surface;
+	softmax::aide::Aide& m_aide;
 	QHash<jo_id_t, Edit> m_edited;
 	QHash<jo_id_t, Watch> m_watched;
-	int m_tick = 0;
 	QTimer m_timer;
 };
 
@@ -263,56 +262,55 @@ QJsonValue levels()
 
 void registerAideSensors(AideSurface& surface)
 {
-	surface.registerSensor("project",
-		"The project. Pushed as an outline when a connection opens and again after any change, by the user or by "
-		"you: tempo and time signature, every track with its `id`, name, instrument and how many clips it has, "
+	surface.addSensor("project",
+		"The project. Subscribed to, it is an outline, pushed at once and again after any change, by the user or "
+		"by you: tempo and time signature, every track with its `id`, name, instrument and how many clips it has, "
 		"the pattern editor's tracks, and the mixer's channels with their volume, mute, solo and sends. Pull it "
 		"for the rest: every control of a track, instrument or effect, with an `id` to set it by and its `min`, "
 		"`max` and `step`, and every clip with its notes, sample or automation points. A pull's arguments say "
 		"which part, so that the answer stays small.",
-		250, [] { return QJsonValue(aide::describeProject(AideDetail::Outline)); });
-	surface.registerReader("project",
+		AideSubscribe::state(250, [] { return QJsonValue(aide::describeProject(AideDetail::Outline)); }),
 		{
-			{"track", QJsonObject{{"type", "integer"},
+			{"track", QJsonObject{{"type", "integer"}, {"optional", true},
 				{"description", "The id of one track: the answer is that track alone."}}},
-			{"clip", QJsonObject{{"type", "integer"},
+			{"clip", QJsonObject{{"type", "integer"}, {"optional", true},
 				{"description", "The id of one clip: the answer is that clip alone, with the track it is on."}}},
-			{"mixer_channel", QJsonObject{{"type", "integer"}, {"minimum", 0},
+			{"mixer_channel", QJsonObject{{"type", "integer"}, {"minimum", 0}, {"optional", true},
 				{"description", "The index of one mixer channel, 0 for the master: the answer is that channel alone."}}},
 			{"bars", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "integer"}, {"minimum", 1}}},
-				{"minItems", 2}, {"maxItems", 2},
+				{"minItems", 2}, {"maxItems", 2}, {"optional", true},
 				{"description", "`[first, last]`, counted from 1: only the clips, notes and automation points in "
 					"those bars of the song. The pattern editor's tracks are not in song time and stay whole."}}},
-			{"detail", QJsonObject{{"type", "string"},
+			{"detail", QJsonObject{{"type", "string"}, {"optional", true},
 				{"enum", QJsonArray{"everything", "no_notes", "no_controls", "outline"}},
 				{"description", "How much to say. `everything` is the default. `no_notes` counts a clip's notes "
 					"and points without listing them, `no_controls` also names instruments and effects without "
 					"their controls, and `outline` is what the push holds."}}},
 		},
-		[](const QJsonObject& args, AideSurface::Answer answer) {
+		[](const QJsonObject& args, AideReply reply) {
 			QString error;
 			const QJsonValue part = aide::describeProjectPart(args, error);
-			answer(part.isObject() ? AideOutcome::done(part) : AideOutcome::failed(error));
+			reply(part.isObject() ? AideResult(part) : aideInvalid(error));
 		});
-	surface.registerSensor("transport",
-		"Playback: whether it is playing, in which mode, and the position in ticks. Sent when playback starts, "
-		"stops or jumps, and once a second while it plays.",
-		250, [] { return QJsonValue(aide::describeTransport()); });
-	surface.registerEventSensor("user_action",
+	surface.addSensor("transport",
+		"Playback: whether it is playing, in which mode, and the position in ticks. It changes when playback "
+		"starts, stops or jumps, and all the time while it plays: subscribe at the interval you want the position at.",
+		AideSubscribe::state(250, [] { return QJsonValue(aide::describeTransport()); }));
+	surface.addSensor("user_action",
 		"What the user just did, as edits of the project and not as keys or clicks: `{change, object, before}`. "
 		"`change` is `set` for a control (with the value `before`), `edited` for a clip, track or anything else "
 		"(with what it is now), or `removed`. A control the user is still moving is reported again as it moves, as "
 		"often as four times a second. Your own actions are not reported here.",
-		250);
-	surface.registerSensor("levels",
-		"The peak level of every mixer channel, master first, as a fraction of full scale, once a second while "
-		"the project plays. Off until `configure_sensor` turns it on, which can also make it as often as four "
-		"times a second. It says how loud a channel is, not what it sounds like.",
-		1000, levels, false);
-	surface.registerSensor("library",
+		AideSubscribe::events(250));
+	surface.addSensor("levels",
+		"The peak level of every mixer channel, master first, as a fraction of full scale. It changes only while "
+		"the project plays, and then all the time: subscribe at the interval you want it at. It says how loud a "
+		"channel is, not what it sounds like.",
+		AideSubscribe::state(250, levels));
+	surface.addSensor("library",
 		"What this copy of LMMS has to build with: instrument and effect plugins, and the sample and preset files "
-		"that came with it. Sent once per connection.",
-		1000, [] { return QJsonValue(aide::describeLibrary()); });
+		"that came with it. It does not change while LMMS runs.",
+		AideSubscribe::state(1000, [] { return QJsonValue(aide::describeLibrary()); }));
 	registerAideAudio(surface);
 	new AideWatcher(surface);
 }

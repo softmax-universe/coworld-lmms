@@ -96,6 +96,10 @@ QJsonValue describeProjectPart(const QJsonObject& args, QString& error);
 QJsonObject describeLibrary();
 //! Any journalling object, as much as says what it is: for the user's actions.
 QJsonObject describeObject(JournallingObject* object);
+/*! What the user has in front of them: the open windows, the front one
+ *  first, and what each open editor shows and has selected. Empty without
+ *  LMMS's window. In AideView.cpp. */
+QJsonObject describeView();
 
 } // namespace aide
 

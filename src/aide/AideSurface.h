@@ -1,5 +1,5 @@
 /*
- * AideSurface.h - LMMS as a surface of a Softmax cogent
+ * AideSurface.h - what LMMS offers the user's cogent
  *
  * Copyright (c) 2026 Softmax, Inc.
  *
@@ -25,201 +25,87 @@
 #ifndef LMMS_AIDE_SURFACE_H
 #define LMMS_AIDE_SURFACE_H
 
-#include <QHash>
-#include <QJsonArray>
 #include <QJsonObject>
-#include <QJsonValue>
 #include <QObject>
-#include <QStringList>
-#include <QTimer>
 #include <functional>
+#include <optional>
 
 #include "lmms_export.h"
-
-namespace softmax::aide {
-class AideLink;
-struct AideError;
-}
+#include "softmax_aide/Aide.h"
 
 namespace lmms
 {
 
-class JournallingObject;
+using softmax::aide::AideReply;
+using softmax::aide::AideResult;
+using softmax::aide::AideSubscribe;
 
-//! What an actuator did or a sensor read: a value to tell the cogent, or why there is none.
-struct AideOutcome
-{
-	bool ok = true;
-	QJsonValue value;
-	QString error;
-
-	static AideOutcome done(const QJsonValue& value = QJsonObject()) { return {true, value, {}}; }
-	static AideOutcome failed(const QString& why) { return {false, {}, why}; }
-};
-
-/*! LMMS as a surface of the user's cogent, over the AIDE relay.
+/*! LMMS as an app of the user's cogent, over AIDE 2.
  *
- *  The cogent cannot connect to a desktop program itself, so LMMS connects
- *  to the cogent's workspace and offers it two lists:
+ *  The link, the registration, subscriptions, the chat and everything else
+ *  on the wire are the AIDE SDK's (`aide()`). This class holds what is
+ *  LMMS's: who LMMS says it is, the guide, and two rules of its own that
+ *  every actuator and sensor here follows.
  *
- *  - sensors: what LMMS lets the cogent know. A sensor's value is pushed as a
- *    `surface.event` when it changes, no more often than its interval, and
- *    the cogent asks for one with a `surface.pull`, with arguments that say
- *    which part: what is too large to push, or made only when asked for.
- *  - actuators: what the cogent can do here. Each is called with a
- *    `surface.act` and answered with what it did.
+ *  - What changes while an actuator runs is the cogent's doing, not the
+ *    user's (`cogentActing`), and the sensors are told to look again
+ *    afterwards (`acted`).
+ *  - A reading that takes time is a render, which plays the song where
+ *    nobody hears it: until it has answered, nothing is changed (an actuator
+ *    is refused as `busy`) and what moves is not news (`reading`).
  *
- *  A pull reads and an action changes: neither is ever sent as the other.
- *
- *  Both lists are pushed once on every connection. The parts of LMMS
- *  register theirs with `registerSensor` and `registerActuator`; nothing
- *  in this class knows what a track or a mixer is.
- *
- *  The wire format is in doc/aide.md.
+ *  The parts of LMMS add what they have with `addSensor` and `addActuator`;
+ *  nothing in this class knows what a track or a mixer is.
  */
 class LMMS_EXPORT AideSurface : public QObject
 {
 	Q_OBJECT
 public:
-	//! An actuator: applies `args` and says what it did.
-	using Actuator = std::function<AideOutcome(const QJsonObject& args)>;
-	//! A sensor that reports a state: returns the value it pushes now.
-	using Sensor = std::function<QJsonValue()>;
-	//! Takes the answer to one pull, now or later. Called once.
-	using Answer = std::function<void(const AideOutcome& reading)>;
-	//! Reads a sensor when the cogent asks: `args` say which part of it.
-	using Reader = std::function<void(const QJsonObject& args, Answer answer)>;
+	//! Applies `args` and says what it did, or refuses.
+	using Actuator = std::function<AideResult(const QJsonObject& args)>;
+	//! Reads a sensor when the cogent pulls it, and replies now or later: `args` say which part.
+	using Reader = std::function<void(const QJsonObject& args, AideReply reply)>;
 
 	explicit AideSurface(QObject* parent = nullptr);
-	~AideSurface() override;
 
-	//! The surface of this process, or null before one is made.
-	static AideSurface* inst() { return s_instance; }
-
-	//! Connects to the cogent. Returns at once.
+	//! Connects to the cogent once the event loop runs: by then LMMS has made or loaded its first project.
 	void start();
 
-	/*! Offers an actuator. `params` describes its arguments as a JSON Schema
-	 *  object's `properties`; a numeric one gives `minimum`, `maximum` and
-	 *  `multipleOf` where it has them, so a small model can pick a value. */
-	void registerActuator(const QString& name, const QString& description, const QJsonObject& params,
-		Actuator actuator);
-	//! Offers a sensor that reports a state, pushed when `sensorChanged` names it.
-	void registerSensor(const QString& name, const QString& description, int minIntervalMs, Sensor sensor,
-		bool enabled = true);
-	//! Offers a sensor that reports events, pushed in batches as `{events: [...]}`.
-	void registerEventSensor(const QString& name, const QString& description, int minIntervalMs,
-		bool enabled = true);
-	/*! Lets the cogent pull the sensor `name` with arguments. `params`
-	 *  describes them as an actuator's are described. Without a reader, a
-	 *  pull of a sensor that reports a state answers with what it pushes. */
-	void registerReader(const QString& name, const QJsonObject& params, Reader reader);
-	//! Offers a sensor that is never pushed: its value is made when the cogent pulls it.
-	void registerPulledSensor(const QString& name, const QString& description, const QJsonObject& params,
-		Reader reader);
+	//! The link to the cogent: its connection, its chat, and `sensorChanged` and `sensorEvent`.
+	softmax::aide::Aide* aide() const { return m_aide; }
 
-	//! The state the sensor reports has changed: push it when its interval allows.
-	void sensorChanged(const QString& name);
-	//! Something happened that an event sensor reports.
-	void sensorEvent(const QString& name, const QJsonObject& event);
-	//! Turns a sensor's pushes on or off, and sets how often they may come.
-	bool configureSensor(const QString& name, bool enabled, int minIntervalMs = -1);
-	bool sensorEnabled(const QString& name) const;
+	/*! Offers an actuator. `properties` are its arguments as a JSON Schema
+	 *  object's `properties`; one marked `"optional": true` need not be given.
+	 *  A numeric one gives `minimum`, `maximum` and `multipleOf` where it has
+	 *  them, so a small model can pick a value. */
+	void addActuator(const QString& name, const QString& description, const QJsonObject& properties, Actuator run);
+	/*! Offers a sensor: with `subscribe` the cogent can watch it, with
+	 *  `reader` it can pull it, with arguments described as an actuator's are. */
+	void addSensor(const QString& name, const QString& description, const std::optional<AideSubscribe>& subscribe,
+		const QJsonObject& pullProperties = {}, Reader reader = {});
 
-	//! Calls one actuator, as a `surface.act` does.
-	AideOutcome actuate(const QString& name, const QJsonObject& args);
-	//! Answers the `data` of a `surface.act`.
-	QJsonObject act(const QJsonObject& data, QString* rejected = nullptr);
 	//! True while an actuator runs: what changes now is the cogent's doing.
 	bool cogentActing() const { return m_acting > 0; }
-
-	/*! Answers the `data` of a `surface.pull`: `{sensor, args}` gets
-	 *  `{ok: true, sensor, value}` or `{ok: false, sensor, error}` in
-	 *  `answered`, now or when the reading is made. Returns why the data is
-	 *  not a pull, and then answers nothing. */
-	QString pull(const QJsonObject& data, std::function<void(const QJsonObject& answer)> answered);
 	//! True while a reader is at work: what moves now is not the user's doing.
 	bool reading() const { return m_reading > 0; }
 
-	//! Both lists, as they are pushed on every connection.
-	QJsonObject affordances() const;
-	//! What a state sensor would push now.
-	QJsonValue readSensor(const QString& name) const;
-	//! What an event sensor has gathered and not pushed yet.
-	QJsonArray pendingEvents(const QString& name) const;
-
-	//! Sends what the user typed to the cogent.
-	void sendChat(const QString& text);
-	QString status() const { return m_status; }
-	bool connected() const;
-
 signals:
-	//! A sensor that reports a state has a new one to push.
-	void sensorDue(const QString& name);
-	//! A `surface.act` was applied, with this answer: what the sensors report may have changed.
-	void acted(const QJsonObject& action, const QJsonObject& answer);
-	//! A `surface.pull` was answered with this reading.
-	void pulled(const QJsonObject& query, const QJsonObject& answer);
-	void statusChanged(const QString& status);
-	//! A message of the chat with the cogent, oldest first. `role` is `user` or `assistant`.
-	void chatMessage(const QString& role, const QString& name, const QString& text);
-	//! The chat is about to be told again from its start.
-	void chatCleared();
-	//! The cogent is working on what the user sent.
-	void chatBusy(bool busy);
+	//! An actuator ran, with this outcome: what the sensors report may have changed.
+	void acted(const QString& actuator, const QJsonObject& args, const softmax::aide::AideResult& result);
+	//! A pull was answered with this reading.
+	void pulled(const QString& sensor, const QJsonObject& args, const softmax::aide::AideResult& result);
 
 private:
-	struct SensorEntry
-	{
-		QString name, description;
-		Sensor read;         // Null for a sensor that reports events or is only pulled.
-		Reader reader;       // Null for a sensor that takes no arguments.
-		QJsonObject params;  // The reader's arguments.
-		bool pushed = true;  // False for a sensor that is only pulled.
-		QJsonArray events;   // What an event sensor has not pushed yet.
-		int minIntervalMs = 1000;
-		bool enabled = true, dirty = false, inFlight = false;
-		qint64 pushedAt = 0, seq = 0;
-	};
-	struct ActuatorEntry
-	{
-		QString name, description;
-		QJsonObject params;
-		Actuator act;
-	};
-
-	void onBound();
-	void onLost();
-	void onNotified(const QString& name, const QJsonObject& params);
-	void onRequested(const QString& id, const QString& name, const QJsonObject& params);
-	void openSessions();
-	void readHistory();
-	void pushAffordances();
-	void pump();
-	void push(SensorEntry& sensor);
-	void pushRefused(const QString& name, const softmax::aide::AideError& error);
-	void setStatus(const QString& status);
-	QJsonObject scope() const;
-
-	static AideSurface* s_instance;
-
-	softmax::aide::AideLink* m_link = nullptr;
-	QString m_coworld, m_league, m_status;
-	QString m_chatSession, m_surfaceSession;
-	QString m_question;           // A clarification the cogent asked, to be answered by the next message.
-	QJsonObject m_questionScope;
-	QStringList m_sensorOrder, m_actuatorOrder;
-	QHash<QString, SensorEntry> m_sensors;
-	QHash<QString, ActuatorEntry> m_actuators;
-	bool m_offered = false;       // The lists reached the cogent on this connection.
-	bool m_offering = false;
-	qint64 m_holdUntil = 0;       // No pushes before this: the cogent refused the last.
+	softmax::aide::Aide* m_aide;
 	int m_acting = 0;
 	int m_reading = 0;
-	quint64 m_connection = 0;     // Counts bindings: a reading is answered on the connection that asked.
-	int m_busy = 0;
-	QTimer m_pump;
 };
+
+//! Refusals, as an actuator or a reader returns them: the arguments are not what it takes, or it did not work.
+inline AideResult aideInvalid(const QString& why) { return AideResult::refused("invalid", why); }
+inline AideResult aideFailed(const QString& why) { return AideResult::refused("failed", why); }
+//! Not now: LMMS is doing something this would disturb. Worth sending again.
+inline AideResult aideBusy(const QString& why) { return AideResult::refused("busy", why, {{"retry_after_ms", 1000}}); }
 
 //! Registers what LMMS lets the cogent see: the project, the transport, the
 //! user's edits, the mixer's levels and the library. In AideSensors.cpp.

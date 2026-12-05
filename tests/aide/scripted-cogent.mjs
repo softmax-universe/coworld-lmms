@@ -1,225 +1,94 @@
 /**
- * A scripted cogent for LMMS: a stand-in for Softmax and for a workspace's relay that starts a real LMMS,
- * takes what its sensors push, pulls what they hold back and works its actuators, as a cogent's policy would
- * with `aide pull` and `aide act`.
+ * A scripted cogent for LMMS. It starts the AIDE SDK's test peer, which is a relay and a cogent in one, and a
+ * real LMMS that connects to it, and then does what a cogent does: reads LMMS's registration, subscribes to its
+ * sensors, pulls what they hold back, works every actuator and talks in the chat.
  *
- *   node scripted-cogent.mjs /path/to/lmms
+ *   node scripted-cogent.mjs /path/to/lmms [/path/to/AideLiveSession]
  *
- * Done means: LMMS bound, registered its guide, offered its sensors and actuators, pushed the project as an
- * outline, and the script built a short piece through the actuators (an instrument track with notes, a mixer
- * channel with an effect, a drum pattern, tempo, playback, undo) with every answer, the next `project` push and
- * what a pull of the project returns agreeing, and heard a bar of it through a pull of `audio`. It prints PASS
- * and exits 0, or says what differed and exits 1. The whole run is limited to two minutes.
+ * Done means: LMMS sent its credential and its `hello` (who it is, its guide, seven sensors and every actuator
+ * with the schema of its arguments) and read the chat's history; each sensor that can be subscribed to was, and
+ * pushed; the script built a short piece through the actuators (an instrument track with notes, a mixer channel
+ * with an effect, a drum pattern, tempo, playback, undo, save and open), using every actuator LMMS registered,
+ * with every answer, the next `project` push and what a pull of the project returns agreeing; it heard a bar
+ * through a pull of `audio`; and a chat went both ways. It prints PASS and exits 0, or says what differed and
+ * exits 1. The whole run is limited to three minutes.
  *
- * Every frame LMMS sends is checked against the AIDE contract softmax.com publishes, fetched when the script
- * starts (AIDE_CONTRACT names a file to read instead). No copy of the contract is kept here.
+ * The chat's two directions are checked where each can be. What the cogent says is sent to the real LMMS, which
+ * must read the history when it misses a message. What the user says needs someone to type it, which a window
+ * on no screen has not: that half runs AideLiveSession, LMMS without its window, which takes the user's part
+ * from its standard input. It is looked for at tests/AideLiveSession beside the lmms given. (AideViewTest types
+ * into the chat window itself.)
+ *
+ * The peer is the SDK's own (src/3rdparty/aide-sdk/tests/system), so this script and the SDK's tests agree on
+ * what the protocol is. Nothing is fetched and nothing is asked of Softmax: LMMS is pointed at the peer with
+ * AIDE_RELAY_URL and AIDE_WORKSPACE_ID.
  *
  * LMMS runs with its own configuration and working directory under a temporary directory, with no audio or MIDI
  * device, so the run touches nothing of the user's and makes no sound. QT_QPA_PLATFORM=offscreen runs it with
- * no display. AIDE_TEST_TRACE=1 prints each frame's kind. AIDE_TEST_HOLD=1 keeps LMMS open after the checks, with
- * a chat that answers and the user's actions printed, to try the surface by hand.
+ * no display. AIDE_TEST_TRACE=1 prints each frame LMMS sends. AIDE_TEST_HOLD=1 keeps LMMS open after the checks,
+ * with a chat that answers and the user's actions printed, to try LMMS by hand.
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import Ajv from 'ajv/dist/2020.js'
-import addFormats from 'ajv-formats'
-import { WebSocketServer } from 'ws'
+import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 
-const lmms = process.argv[2]
-assert(lmms, 'Usage: node scripted-cogent.mjs /path/to/lmms')
-const TOKEN = 'test-credential'
-const WORKSPACE = '58bda2da-38b3-4d5e-9f3a-0c1d2e3f4a5b'
-const LIMIT_MS = 120_000
+// The peer imports `ws` from where it lies, in the submodule, where nothing is installed: it gets this
+// directory's instead.
+registerHooks({
+  resolve: (specifier, context, next) => next(specifier, specifier === 'ws' ? { ...context, parentURL: import.meta.url } : context),
+})
+const { startCogentPeer, testCredential } = await import('../../src/3rdparty/aide-sdk/tests/system/cogent-peer.mjs')
 
-const published = 'https://softmax.com/docs/static/aide/1.0.0/asyncapi.json'
-const contract = JSON.parse(
-  process.env.AIDE_CONTRACT
-    ? readFileSync(process.env.AIDE_CONTRACT, 'utf8')
-    : await fetch(published, { signal: AbortSignal.timeout(30_000) }).then(response => {
-        assert(response.ok, `The published AIDE contract returned HTTP ${response.status}`)
-        return response.text()
-      })
-)
-assert(contract.components.schemas.surface_pullResult,
-  'This contract has no surface.pull. Name one that defines it with AIDE_CONTRACT=/path/to/asyncapi.json.')
-const ajv = addFormats(new Ajv({ strict: false, allErrors: true }))
-ajv.addSchema({ components: { schemas: contract.components.schemas } }, 'aide')
+const lmms = process.argv[2] && resolve(process.argv[2])
+assert(lmms, 'Usage: node scripted-cogent.mjs /path/to/lmms [/path/to/AideLiveSession]')
+const liveSession = resolve(process.argv[3] ?? join(dirname(lmms), 'tests', 'AideLiveSession'))
+assert(existsSync(liveSession), `There is no ${liveSession}: build it, or give its path after the path of lmms.`)
+const WORKSPACE = 'ws_test'
+const LIMIT_MS = 180_000
 
-/** `value` is what the contract's schema `name` describes. */
-function inContract(name, value) {
-  const valid = ajv.getSchema(`aide#/components/schemas/${name}`)
-  assert(valid, `The contract has no ${name}`)
-  assert(valid(value), `LMMS sent a frame outside ${name}: ${ajv.errorsText(valid.errors)}\n${JSON.stringify(value).slice(0, 2000)}`)
-}
+// A render may take a few seconds, and a first start of a new build most of a minute.
+const peer = await startCogentPeer({ token: testCredential, timeoutMs: 30_000 })
 
-// What LMMS has sent, and who is waiting for it.
-const seen = { guide: null, affordances: null, sensors: {}, sessions: [], methods: [] }
-const waiters = []
-function arrived() {
-  for (const waiter of [...waiters]) {
-    const value = waiter.test()
-    if (value) {
-      waiters.splice(waiters.indexOf(waiter), 1)
-      waiter.resolve(value)
-    }
-  }
-}
-/** Resolves with the first truthy value of `test`, checked each time LMMS sends something. */
-function until(what, test, seconds = 30) {
-  return new Promise((resolve, reject) => {
-    const waiter = { test, resolve }
-    waiters.push(waiter)
-    const timer = setTimeout(() => reject(new Error(`LMMS did not send ${what} within ${seconds} seconds`)), seconds * 1000)
-    waiter.resolve = value => (clearTimeout(timer), resolve(value))
-    arrived()
-  })
-}
-
-let socket = null
-let sequence = 0
-const pending = new Map()
-const scope = { scope: 'workspace', coworld: null, league: null }
-
-/** The requests LMMS makes of its cogent, answered as a workspace would. */
-function answer(method, params, id) {
-  inContract(`${method.replace('.', '_')}Params`, params)
-  seen.methods.push(method)
-  if (method === 'session.open') {
-    const session = {
-      id: `session-${params.source}`, parent_session_id: null, title: '', started_at: new Date().toISOString(),
-      ended_at: null, active_request_ids: [], pending: [], scope: params.scope ?? scope, revision: 0,
-    }
-    seen.sessions.push({ id, source: params.source, client: params.client })
-    return { session }
-  }
-  if (method === 'chat.history') return { items: [], next_cursor: null }
-  if (method === 'chat.send') {
-    // With AIDE_TEST_HOLD the script stays up after its checks and answers the chat, for a person to try.
-    const text = params.messages[0].content
-    console.log(`chat.send: ${text}`)
-    setTimeout(() => {
-      const record = {
-        id: randomUUID(), session_id: params.session_id, request_id: id, sequence: ++sequence, kind: 'message',
-        message: { role: 'assistant', content: `The scripted cogent heard: ${text}` },
-      }
-      inContract('chat_messageParams', record)
-      socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'chat.message', params: record }))
-      socket.send(JSON.stringify({ jsonrpc: '2.0', method: 'chat.finished', params: { session_id: params.session_id, request_id: id, status: 'completed' } }))
-    }, 500)
-    return { accepted: true, session_id: params.session_id, request_id: id }
-  }
-  if (method === 'surface.event') {
-    const { data } = params
-    if (data.kind === 'client_guide') {
-      seen.guide = data.guide
-      return { data: { registered: true } }
-    }
-    if (data.kind === 'affordances') seen.affordances = data
-    else if (data.kind === 'sensor') {
-      ;(seen.sensors[data.sensor] ??= []).push(data)
-      if (data.sensor === 'user_action' && process.env.AIDE_TEST_HOLD) console.log(`user_action: ${JSON.stringify(data.value.events)}`)
-    }
-    else assert.fail(`LMMS sent an event of an unknown kind: ${JSON.stringify(data).slice(0, 300)}`)
-    return { data: {} }
-  }
-  assert.fail(`LMMS made a request this script has no answer to: ${method}`)
-}
-
-/** One `surface.act`, as a policy's `aide act` sends it. Resolves with the frame LMMS answers. */
-function act(data) {
-  const id = randomUUID()
-  socket.send(JSON.stringify({ jsonrpc: '2.0', id, method: 'surface.act', params: { scope, data } }))
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`LMMS did not answer ${JSON.stringify(data).slice(0, 200)}`)), 30_000)
-    pending.set(id, frame => (clearTimeout(timer), resolve(frame)))
-  })
-}
-/** One `surface.pull`, as a policy's `aide pull` sends it. Resolves with the frame LMMS answers. */
-function pullFrame(data) {
-  const id = randomUUID()
-  const params = { scope, data }
-  inContract('surface_pullParams', params)
-  socket.send(JSON.stringify({ jsonrpc: '2.0', id, method: 'surface.pull', params }))
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`LMMS did not answer the pull ${JSON.stringify(data).slice(0, 200)}`)), 30_000)
-    pending.set(id, frame => (clearTimeout(timer), resolve(frame)))
-  })
-}
-/** One sensor read with arguments, expected to work: resolves with its value. */
+/** The pushes of a sensor so far, as the `params` of each `sense`. */
+const pushes = sensor => peer.senses(sensor).map(each => each.frame.params)
+/** The newest reading pushed of a state sensor for which `test` holds, once there is one. */
+const pushed = (what, sensor, test) =>
+  peer.until(() => {
+    const value = pushes(sensor).at(-1)?.value
+    return value !== undefined && test(value) ? value : false
+  }, { what })
+/** One pull, expected to work: resolves with the reading. */
 async function pull(sensor, args = {}) {
-  const frame = await pullFrame({ sensor, args })
-  assert(frame.result, `the pull of ${sensor} was answered with an error: ${JSON.stringify(frame.error)}`)
-  inContract('surface_pullResult', frame.result)
-  assert.equal(frame.result.data.ok, true, `the pull of ${sensor} failed: ${frame.result.data.error}`)
-  assert.equal(frame.result.data.sensor, sensor)
-  return frame.result.data.value
+  const frame = await peer.pull(sensor, args)
+  assert(frame.result, `the pull of ${sensor} was refused: ${JSON.stringify(frame.error)}`)
+  return frame.result.value
 }
-/** One pull, expected to be refused by LMMS with a reason. */
-async function unread(sensor, args = {}) {
-  const frame = await pullFrame({ sensor, args })
-  assert.equal(frame.result?.data.ok, false, `the pull of ${sensor} should have failed: ${JSON.stringify(frame).slice(0, 300)}`)
-  assert.match(frame.result.data.error, /\S/)
-  return frame.result.data.error
+/** One pull, expected to be refused as `kind`: resolves with why. */
+async function unread(sensor, args, kind) {
+  const frame = await peer.pull(sensor, args)
+  assert.equal(frame.error?.data?.code, kind, `the pull of ${sensor} should have been refused as ${kind}: ${JSON.stringify(frame).slice(0, 300)}`)
+  assert.match(frame.error.message, /\S/)
+  return frame.error.message
 }
 /** One actuator, expected to work: resolves with its result. */
 const called = new Set()
 async function actuate(actuator, args = {}) {
   called.add(actuator)
-  const frame = await act({ kind: 'actuate', actuator, args })
-  assert(frame.result, `${actuator} was answered with an error: ${JSON.stringify(frame.error)}`)
-  inContract('surface_actResult', frame.result)
-  assert.equal(frame.result.data.ok, true, `${actuator} failed: ${frame.result.data.error}`)
-  return frame.result.data.result
+  const frame = await peer.act(actuator, args)
+  assert(frame.result, `${actuator} was refused: ${JSON.stringify(frame.error)}`)
+  return frame.result.result
 }
-/** One actuator, expected to be refused by LMMS with a reason. */
-async function refused(actuator, args = {}) {
-  const frame = await act({ kind: 'actuate', actuator, args })
-  assert.equal(frame.result?.data.ok, false, `${actuator} should have failed: ${JSON.stringify(frame)}`)
-  assert.match(frame.result.data.error, /\S/)
-  return frame.result.data.error
+/** One actuator, expected to be refused as `kind`: resolves with why. */
+async function refused(actuator, args, kind) {
+  const frame = await peer.act(actuator, args)
+  assert.equal(frame.error?.data?.code, kind, `${actuator} should have been refused as ${kind}: ${JSON.stringify(frame).slice(0, 300)}`)
+  assert.match(frame.error.message, /\S/)
+  return frame.error.message
 }
-
-// The platform's two routes: the account's workspace, and the upgrade to its relay.
-const trace = process.env.AIDE_TEST_TRACE ? (...parts) => console.error('[trace]', ...parts) : () => {}
-const http = createServer((request, response) => {
-  trace(request.method, request.url)
-  assert.equal(request.headers.authorization, `Bearer ${TOKEN}`)
-  assert.equal(`${request.method} ${request.url}`, 'GET /api/observatory/v2/hermes')
-  response.setHeader('content-type', 'application/json')
-  response.end(JSON.stringify({ provisioning_id: WORKSPACE, player_id: 'ply_1', status: 'ready' }))
-})
-const relay = new WebSocketServer({ server: http, handleProtocols: protocols => (protocols.has('aide.1.0.0') ? 'aide.1.0.0' : false) })
-relay.on('connection', (connection, request) => {
-  assert.equal(request.url, `/api/observatory/v2/workspaces/${WORKSPACE}/aide/1.0.0/frontend`)
-  let bound = false
-  connection.on('message', raw => {
-    const frame = JSON.parse(raw.toString())
-    trace(frame.method ?? (frame.auth ? 'auth' : 'answer'), frame.params?.data?.kind ?? '', frame.params?.data?.sensor ?? '')
-    if (!bound) {
-      // LMMS sends no header: its first frame says whose it is.
-      assert.deepEqual(frame, { auth: { token: TOKEN } })
-      bound = true
-      socket = connection
-      connection.send(JSON.stringify({ binding: { max_message_bytes: 1024 * 1024 } }))
-      connection.send(JSON.stringify({ jsonrpc: '2.0', method: 'aide.presence', params: { present: true } }))
-      return
-    }
-    if (frame.method) {
-      connection.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: answer(frame.method, frame.params, frame.id) }))
-    } else {
-      pending.get(frame.id)?.(frame)
-      pending.delete(frame.id)
-    }
-    arrived()
-  })
-})
-await new Promise(resolve => http.listen(0, '127.0.0.1', resolve))
-const { port } = http.address()
 
 // LMMS, with nothing of the user's: its own configuration, working directory and no devices.
 const home = mkdtempSync(join(tmpdir(), 'lmms-aide-'))
@@ -233,74 +102,98 @@ writeFileSync(join(home, 'lmmsrc.xml'), `<?xml version="1.0"?>
   <ui enableautosave="0"/>
 </lmms>
 `)
-const program = spawn(lmms, ['--config', join(home, 'lmmsrc.xml')], {
-  env: {
-    ...process.env, SOFTMAX_API_URL: `http://127.0.0.1:${port}/api`, SOFTMAX_TOKEN: TOKEN, AIDE_COWORLD: '', AIDE_LEAGUE: '',
-  },
-  stdio: ['ignore', 'ignore', 'pipe'],
-})
+// The relay and the workspace are named, so nothing is looked up: the server named here does not exist.
+const env = {
+  ...process.env, AIDE_RELAY_URL: `http://127.0.0.1:${peer.port}`, AIDE_WORKSPACE_ID: WORKSPACE, SOFTMAX_TOKEN: testCredential,
+  SOFTMAX_API_URL: 'http://127.0.0.1:1', AIDE_COWORLD: 'cow_lmms', AIDE_LEAGUE: 'league_test', LMMS_AIDE: '1',
+}
+const program = spawn(lmms, ['--config', join(home, 'lmmsrc.xml')], { env, stdio: ['ignore', 'ignore', 'pipe'] })
 let errors = ''
 program.stderr.on('data', chunk => (errors = (errors + chunk).slice(-4000)))
-const exited = new Promise(resolve => program.on('exit', code => resolve(code)))
+let session = null
 function finish(code, message) {
   console.log(message)
   program.kill('SIGKILL')
+  session?.kill('SIGKILL')
   rmSync(home, { recursive: true, force: true })
   process.exit(code)
 }
 const limit = setTimeout(() => finish(1, `FAIL: not done within ${LIMIT_MS / 1000} seconds`), LIMIT_MS)
 let held = false
-exited.then(code => finish(held ? 0 : 1, held ? 'LMMS was quit.' : `FAIL: LMMS exited with ${code} before the script was done\n${errors}`))
+program.on('exit', code => finish(held ? 0 : 1, held ? 'LMMS was quit.' : `FAIL: LMMS exited with ${code} before the script was done\n${errors}`))
+if (process.env.AIDE_TEST_TRACE) {
+  let printed = 0
+  setInterval(() => {
+    for (const { connection, at, frame } of peer.received.slice(printed)) {
+      console.error('[trace]', connection, at, JSON.stringify(frame).slice(0, 240))
+    }
+    printed = peer.received.length
+  }, 100).unref()
+}
 
 const control = (owner, name) => {
   const found = owner.controls.find(each => each.name === name)
   assert(found, `no control named ${name} among: ${owner.controls.map(each => each.name).join(', ')}`)
   return found
 }
-/** The next `project` push after the ones seen so far. */
-const nextProject = () => {
-  const before = seen.sensors.project?.length ?? 0
-  return until('the project again', () => seen.sensors.project?.length > before && seen.sensors.project.at(-1).value)
-}
 
 try {
-  // LMMS says what it is, opens its two sessions and offers what it has.
-  // A first start of a new build can take most of a minute.
-  await until('its guide', () => seen.guide, 90)
-  assert.match(seen.guide, /LMMS/)
-  assert(Buffer.byteLength(seen.guide) <= 32 * 1024, 'the harness takes a guide of at most 32 KiB')
-  const affordances = await until('its sensors and actuators', () => seen.affordances)
-  assert.deepEqual(seen.sessions.map(each => each.source).sort(), ['surface', 'user'])
-  assert.deepEqual(affordances.sensors.map(each => each.name), ['project', 'transport', 'user_action', 'levels', 'library', 'audio', 'view'])
-  // Which sensors come by themselves, which can be asked for, and with what arguments.
-  const offered = Object.fromEntries(affordances.sensors.map(each => [each.name, each]))
-  assert.deepEqual(Object.keys(offered.project.args).sort(), ['bars', 'clip', 'detail', 'mixer_channel', 'track'])
-  assert.deepEqual([offered.project.pull, offered.transport.pull, offered.user_action.pull, offered.audio.pull], [true, true, undefined, true])
-  assert.equal(offered.audio.min_interval_ms, undefined, 'a sensor that is only pulled has no interval')
-  assert.deepEqual(Object.keys(offered.audio.args).sort(), ['bars', 'bitrate', 'format', 'mixer_channel'])
-  const actuators = affordances.actuators.map(each => each.name)
-  for (const name of ['set_control', 'add_track', 'set_notes', 'set_steps', 'add_effect', 'transport', 'undo']) {
-    assert(actuators.includes(name), `no actuator ${name}`)
-  }
-  for (const each of affordances.actuators) assert.match(each.description, /\S/, `${each.name} has no description`)
+  // LMMS gives its credential as the first frame, on the path of the workspace it was told, and says what it is.
+  const hello = (await peer.hello({ timeoutMs: 90_000 })).frame.params
+  const link = peer.connections[0]
+  assert.deepEqual([link.path, link.token, peer.state.handshakes], [`/v2/workspaces/${WORKSPACE}/aide/2/frontend`, testCredential, 1])
+  assert.deepEqual({ ...hello.app, version: '' }, { id: 'lmms', name: 'LMMS', version: '', kind: 'native' })
+  assert.match(hello.app.version, /^\d+\.\d+/)
+  assert.deepEqual(hello.coworld, { id: 'cow_lmms', league: 'league_test' })
+  assert.match(hello.guide, /LMMS/)
+  assert(Buffer.byteLength(hello.guide) <= 32 * 1024, 'a guide is at most 32 KiB')
 
-  const library = (await until('its library', () => seen.sensors.library?.[0])).value
+  // What it registers: which sensors are pushed and how often at most, which are pulled and with what.
+  const offered = Object.fromEntries(hello.sensors.map(each => [each.name, each]))
+  assert.deepEqual(Object.keys(offered), ['project', 'transport', 'user_action', 'levels', 'library', 'audio', 'view'])
+  const state = min_interval_ms => ({ reports: 'state', min_interval_ms })
+  assert.deepEqual(hello.sensors.map(each => each.subscribe),
+    [state(250), state(250), { reports: 'events', min_interval_ms: 250 }, state(250), state(1000), undefined, state(250)])
+  assert.deepEqual(hello.sensors.filter(each => each.pull).map(each => each.name), ['project', 'audio'])
+  assert.deepEqual(Object.keys(offered.project.pull.args.properties).sort(), ['bars', 'clip', 'detail', 'mixer_channel', 'track'])
+  assert.deepEqual(Object.keys(offered.audio.pull.args.properties).sort(), ['bars', 'bitrate', 'format', 'mixer_channel'])
+  assert.equal(offered.project.pull.args.required, undefined, 'every argument of a pull may be left out')
+  const actuators = hello.actuators.map(each => each.name)
+  assert.equal(actuators.length, 27)
+  for (const each of [...hello.sensors, ...hello.actuators]) assert.match(each.description, /\S/, `${each.name} has no description`)
+  for (const each of hello.actuators.filter(each => each.args)) assert.equal(each.args.type, 'object', `the arguments of ${each.name}`)
+  assert.deepEqual(hello.actuators.find(each => each.name === 'add_track').args.required, ['type'])
+  assert.deepEqual(hello.actuators.find(each => each.name === 'set_control').args.required.sort(), ['id', 'value'])
+
+  // The chat: LMMS reads what was said while it was away, which is nothing yet.
+  const history = await peer.waitFor(frame => frame.method === 'chat.history', { what: 'chat.history after the hello' })
+  assert.equal(history.frame.params.after_seq ?? 0, 0)
+
+  // A cogent subscribes to what it wants to watch. Each state sensor is pushed at once, as it is.
+  for (const sensor of ['project', 'transport', 'user_action', 'library', 'view']) {
+    assert.deepEqual((await peer.subscribe(sensor)).result, { interval_ms: offered[sensor].subscribe.min_interval_ms }, sensor)
+  }
+  // The levels move all the time while the project plays: this cogent asks for them twice a second.
+  assert.deepEqual((await peer.subscribe('levels', 500)).result, { interval_ms: 500 })
+  assert.equal((await peer.subscribe('audio')).error?.data.code, 'not_found', 'audio is pulled, not subscribed to')
+
+  const library = await pushed('its library', 'library', () => true)
   assert(library.instruments.some(each => each.plugin === 'tripleoscillator'))
   assert(library.effects.some(each => each.plugin === 'amplifier'))
+  assert.deepEqual((await pushed('its transport', 'transport', () => true)).playing, false)
+  assert.equal((await pushed('its levels', 'levels', () => true)).playing, false)
   // LMMS connects while it starts: the project is pushed again once the new project's tracks are in it.
-  const first = (await until('the project', () => seen.sensors.project?.find(each => each.value.tracks.length))).value
+  const first = await pushed('the project', 'project', value => value.tracks.length)
   assert.equal(first.tempo.value, 140)
   assert.equal(first.mixer[0].master, true)
   // The push is an outline; the rest is there when it is asked for.
   assert.equal(first.detail, 'outline')
   assert(first.tracks.every(each => !('controls' in each) && !('clips' in each)), 'the pushed project is an outline')
   // What the user has in front of them: a new project opens on the song editor, with nothing selected.
-  // LMMS connects while it starts, so the first push may come before its window is up: the next one has it.
-  const view = (await until('the view', () => seen.sensors.view?.find(each => each.value.windows.length))).value
+  const view = await pushed('the view', 'view', value => value.windows.length)
   assert.equal(view.windows[0].window, 'song_editor')
   assert(!view.windows.some(each => each.window === 'piano_roll'), 'the piano roll starts closed')
   assert.deepEqual([view.song_editor.bars[0], view.song_editor.selected_clip_count], [1, 0])
-  assert.deepEqual((await pull('view')).windows, view.windows)
   const whole = await pull('project')
   assert.equal(whole.detail, 'everything')
   assert.deepEqual(whole.tracks.map(each => each.id), first.tracks.map(each => each.id))
@@ -321,7 +214,7 @@ try {
   const volume = control(lead, 'Volume')
   assert.deepEqual([volume.min, volume.max, volume.value], [0, 200, 100])
   assert.equal((await actuate('set_control', { id: volume.id, value: 80 })).value, 80)
-  assert.match(await refused('set_control', { id: volume.id, value: 500 }), /from 0 to 200/)
+  assert.match(await refused('set_control', { id: volume.id, value: 500 }, 'invalid'), /from 0 to 200/)
   await actuate('undo')
 
   // A mixer channel with an effect, and the track sent to it.
@@ -342,16 +235,10 @@ try {
   assert.equal((await pull('project', { clip: clip.id, bars: [2, 4] })).notes.length, 0)
   const bus = await pull('project', { mixer_channel: channel.index })
   assert.deepEqual([bus.name, bus.effects[0].plugin, control(bus.effects[0], 'Volume').value], ['Lead bus', 'amplifier', 150])
-  assert.equal((await pull('transport')).playing, false)
-  assert.match(await unread('project', { track: 987654321 }), /id of a track/)
-  assert.match(await unread('project', { track: lead.id, clip: clip.id }), /Name one of/)
-  assert.match(await unread('user_action'), /nothing to pull/)
-  assert.match(await unread('spectrum'), /no sensor named spectrum/)
-  // A request that is not a pull is refused as one, and a pull is never an action.
-  assert.equal((await pullFrame({ kind: 'actuate', actuator: 'undo' })).error?.code, -32602)
-  const pullAsAction = await act({ sensor: 'project' })
-  assert.equal(pullAsAction.error?.code, -32602, JSON.stringify(pullAsAction).slice(0, 300))
-  assert.match(pullAsAction.error.message, /surface\.pull/)
+  assert.match(await unread('project', { track: 987654321 }, 'invalid'), /id of a track/)
+  assert.match(await unread('project', { track: lead.id, clip: clip.id }, 'invalid'), /Name one of/)
+  // What is only subscribed to is not pulled, and what LMMS does not have is not there.
+  for (const sensor of ['transport', 'user_action', 'levels', 'library', 'view', 'spectrum']) await unread(sensor, {}, 'not_found')
 
   // The first bar, heard: the lead's own mixer channel, and the whole mix. Nothing is played to the user for it.
   const heard = await pull('audio', { mixer_channel: channel.index, bars: [1, 1] })
@@ -364,9 +251,15 @@ try {
   assert.equal(audio.subarray(0, 4).toString('latin1'), 'OggS')
   assert.equal((await pull('audio', { bars: [1, 1] })).silent, false)
   assert.equal((await pull('audio', { mixer_channel: channel.index, bars: [9, 9] })).silent, true)
-  assert.match(await unread('audio', { bars: [1, 200] }), /fewer bars/)
-  assert.match(await unread('audio', { mixer_channel: 99 }), /index of a mixer channel/)
-  assert(!seen.sensors.transport?.some(each => each.value.playing), 'a render is not playback')
+  assert.match(await unread('audio', { bars: [1, 200] }, 'invalid'), /fewer bars/)
+  assert.match(await unread('audio', { mixer_channel: 99 }, 'invalid'), /index of a mixer channel/)
+  assert(!pushes('transport').some(each => each.value.playing), 'a render is not playback')
+  // Until a render has answered, nothing is changed: an action is refused as one worth sending again.
+  const rendering = peer.pull('audio', { bars: [1, 2] })
+  const during = await peer.act('rename', { id: lead.id, name: 'Too soon' })
+  assert.deepEqual([during.error?.data.code, during.error?.data.retry_after_ms], ['busy', 1000], JSON.stringify(during).slice(0, 300))
+  assert.equal((await rendering).result?.value.silent, false)
+  assert.equal((await pull('project', { track: lead.id, detail: 'no_controls' })).name, 'Lead')
 
   // A drum row in the pattern editor: four on the floor, as sixteen steps.
   const kick = await actuate('add_track', { type: 'instrument', instrument: 'kicker', name: 'Kick', in: 'patterns' })
@@ -374,32 +267,29 @@ try {
   const row = await actuate('set_steps', { clip: kick.clips[0].id, steps })
   assert.deepEqual(row.notes.map(note => note.pos), [0, 48, 96, 144])
 
-  // Several actions in one request, then playback seen through the transport sensor.
-  called.add('transport')
-  const batch = await act({ kind: 'actuate', actions: [
-    { actuator: 'set_control', args: { id: first.tempo.id, value: 128 } },
-    { actuator: 'transport', args: { action: 'play' } },
-  ] })
-  assert.equal(batch.result.data.ok, true, JSON.stringify(batch))
-  assert.equal(batch.result.data.results.length, 2)
-  await until('that it plays', () => seen.sensors.transport?.some(each => each.value.playing && each.value.position > 0))
-  await actuate('configure_sensor', { sensor: 'levels', enabled: true })
-  await until('its levels', () => seen.sensors.levels?.at(-1)?.value.channels.length === 2)
-  assert.match(await unread('audio', { bars: [1, 1] }), /LMMS is playing/)
+  // Playback, seen through the transport sensor and, at the slower interval asked for, the mixer's levels.
+  assert.equal((await actuate('set_control', { id: first.tempo.id, value: 128 })).value, 128)
+  assert.equal((await actuate('transport', { action: 'play' })).playing, true)
+  await pushed('that it plays', 'transport', value => value.playing && value.position > 0)
+  await pushed('its levels', 'levels', value => value.playing && value.channels.length === 2)
+  await peer.until(() => pushes('levels').length >= 4, { what: 'four pushes of the levels' })
+  assert.match(await unread('audio', { bars: [1, 1] }, 'busy'), /LMMS is playing/)
   assert.equal((await actuate('transport', { action: 'stop' })).playing, false)
+  const levelTimes = peer.senses('levels').map(each => each.at)
+  assert(levelTimes.slice(1).every((at, index) => at - levelTimes[index] >= 450), `levels asked for every 500 ms came at ${levelTimes}`)
+  await pushed('that it stopped', 'transport', value => !value.playing)
 
   // What LMMS refuses, and how.
-  assert.match(await refused('no_such_actuator'), /no actuator/)
-  assert.match(await refused('new_project'), /unsaved changes/)
-  const wrongKind = await act({ kind: 'display_view', view: {} })
-  assert.equal(wrongKind.error?.code, -32602, JSON.stringify(wrongKind))
+  assert.match(await refused('no_such_actuator', {}, 'not_found'), /no actuator/)
+  assert.match(await refused('new_project', {}, 'forbidden'), /unsaved changes/)
+  // LMMS had an actuator to turn a sensor off. A cogent unsubscribes instead.
+  await refused('configure_sensor', { sensor: 'levels', enabled: false }, 'not_found')
+  assert.deepEqual((await peer.unsubscribe('levels')).result, {})
 
   // The project LMMS pushes afterwards is the one that was built, in outline, and a pull has it whole.
   await actuate('rename', { id: lead.id, name: 'Lead synth' })
-  const outline = await until('the built project', () => {
-    const latest = seen.sensors.project.at(-1).value
-    return latest.tracks.some(each => each.name === 'Lead synth') && !latest.transport.playing && latest
-  })
+  const outline = await pushed('the built project', 'project',
+    value => value.tracks.some(each => each.name === 'Lead synth') && !value.transport.playing)
   assert.deepEqual([outline.detail, outline.tempo.value], ['outline', 128])
   assert.deepEqual(outline.tracks.find(each => each.id === lead.id).clip_count, 1)
   assert.equal(outline.mixer[channel.index].effect_count, 1)
@@ -415,7 +305,7 @@ try {
   assert.equal(project.mixer[channel.index].effects[0].plugin, 'amplifier')
   assert.equal(project.patterns.tracks.find(each => each.id === kick.id).clips[0].note_count, 4)
   // The cogent's own actions are not told back to it as the user's.
-  assert.equal(seen.sensors.user_action, undefined)
+  assert.deepEqual(pushes('user_action'), [])
   assert(Buffer.byteLength(JSON.stringify(project)) < 1024 * 1024)
   assert(Buffer.byteLength(JSON.stringify(outline)) * 4 < Buffer.byteLength(JSON.stringify(project)), 'the outline is the smaller')
 
@@ -428,7 +318,7 @@ try {
   const hatLoaded = await actuate('load_file', { target: hat.id, file: sample })
   assert.equal(hatLoaded.instrument, 'audiofileprocessor')
   assert(hatLoaded.file.endsWith(sample), `the track plays ${hatLoaded.file}`)
-  assert.match(await refused('load_file', { target: hat.id, file: 'no/such/sample.ogg' }), /no file/)
+  assert.match(await refused('load_file', { target: hat.id, file: 'no/such/sample.ogg' }, 'invalid'), /no file/)
   assert.equal((await actuate('load_instrument', { track: hat.id, instrument: 'kicker' })).instrument, 'kicker')
 
   // Two controls at once.
@@ -462,10 +352,8 @@ try {
   await actuate('set_send', { from: channel.index, to: second_channel.index, amount: 0.5 })
   const later = await actuate('add_effect', { mixer_channel: channel.index, effect: 'amplifier' })
   await actuate('move_effect', { id: later.id, direction: 'earlier' })
-  const mixed = await until('the mixer as it was built', () => {
-    const latest = seen.sensors.project.at(-1).value
-    return latest.mixer[channel.index]?.effect_count === 2 && latest.mixer[second_channel.index]?.name === 'Room' && latest
-  })
+  const mixed = await pushed('the mixer as it was built', 'project',
+    value => value.mixer[channel.index]?.effect_count === 2 && value.mixer[second_channel.index]?.name === 'Room')
   assert.equal((await pull('project', { mixer_channel: channel.index })).effects[0].id, later.id)
   const send = mixed.mixer[channel.index].sends.find(each => each.to === second_channel.index)
   assert(send && Math.abs(send.amount.value - 0.5) < 0.01, JSON.stringify(mixed.mixer[channel.index].sends))
@@ -487,42 +375,92 @@ try {
   const saved = join(home, 'work', 'built.mmp')
   assert.equal((await actuate('save_project', { file: saved })).file, saved)
   await actuate('new_project')
-  await until('the new project', () => {
-    const latest = seen.sensors.project.at(-1).value
-    return latest.file === '' && !latest.tracks.some(each => each.name === 'Lead synth')
-  })
+  await pushed('the new project', 'project', value => value.file === '' && !value.tracks.some(each => each.name === 'Lead synth'))
   const opened = await actuate('open_project', { file: saved })
   assert.equal(opened.file, saved)
-  const reopened = await until('the opened project', () => {
-    const latest = seen.sensors.project.at(-1).value
-    return latest.file === saved && latest.tracks.some(each => each.name === 'Lead synth') && latest
-  })
+  const reopened = await pushed('the opened project', 'project',
+    value => value.file === saved && value.tracks.some(each => each.name === 'Lead synth'))
   assert.equal(reopened.tempo.value, 128)
   // A loaded project has new ids: the outline says which.
   const reopenedLead = reopened.tracks.find(each => each.name === 'Lead synth')
   assert.equal((await pull('project', { track: reopenedLead.id })).clips[0].notes.length, 4)
-  assert.match(await refused('open_project', { file: join(home, 'work', 'none.mmp') }), /no file/)
+  assert.match(await refused('open_project', { file: join(home, 'work', 'none.mmp') }, 'invalid'), /no file/)
 
-  // Nothing LMMS offers is left untried.
+  // Nothing LMMS registered is left untried.
   assert.deepEqual([...called].sort(), [...actuators].sort())
 
-  // Every push says what its sensor reports, as the list does: what takes the events may keep only the newest
-  // of a state, and must keep every batch of events.
-  assert.deepEqual([offered.project.reports, offered.view.reports, offered.user_action.reports], ['state', 'state', 'events'])
-  for (const [name, pushes] of Object.entries(seen.sensors)) {
-    for (const each of pushes) assert.equal(each.reports, offered[name].reports, `a push of ${name}`)
+  // Each sensor's pushes count on from 1, and a state is not pushed twice the same.
+  for (const sensor of Object.keys(offered)) {
+    const sent = pushes(sensor)
+    assert.deepEqual(sent.map(each => each.seq), sent.map((_, index) => index + 1), `the pushes of ${sensor}`)
+    for (const [index, each] of sent.entries()) {
+      assert(index === 0 || JSON.stringify(each.value) !== JSON.stringify(sent[index - 1].value), `${sensor} was pushed twice the same`)
+    }
   }
-  // A sensor is pushed as often as it changes.
-  assert.deepEqual([offered.project.min_interval_ms, offered.transport.min_interval_ms, offered.user_action.min_interval_ms,
-    offered.view.min_interval_ms], [250, 250, 250, 250])
+  assert(pushes('view').length >= 1 && pushes('library').length === 1)
+
+  // The chat, from the cogent to LMMS. One message is lost on the way: LMMS sees that it missed one when the
+  // next arrives, and reads the thread on from the last message it has.
+  peer.say('Hello from the scripted cogent.')
+  peer.say('This one is lost on the way.', { push: false })
+  const mark = peer.mark()
+  peer.say('And this one arrives.')
+  const caughtUp = await peer.waitFor(frame => frame.method === 'chat.history', { from: mark, what: 'chat.history after a missed message' })
+  assert.equal(caughtUp.frame.params.after_seq, 1)
+
+  // The chat, from the user to the cogent and back, through LMMS without its window.
+  const lmmsHellos = peer.received.filter(each => each.frame.method === 'hello').length
+  session = spawn(liveSession, [join(home, 'lmmsrc.xml')], {
+    env: { ...env, LMMS_PLUGIN_DIR: process.env.LMMS_PLUGIN_DIR ?? join(dirname(lmms), 'plugins') }, stdio: ['pipe', 'pipe', 'ignore'],
+  })
+  const printed = []
+  createInterface({ input: session.stdout }).on('line', line => {
+    try { printed.push(JSON.parse(line)) } catch { /* Not one of its lines. */ }
+  })
+  const line = (what, test) => peer.until(() => printed.find(test), { what: `AideLiveSession to print ${what}` })
+  const type = command => session.stdin.write(`${JSON.stringify(command)}\n`)
+  await line('that it is connected', each => each.connection?.ready)
+  // It reads what was said before it came, the lost message included.
+  await line('the thread so far', each => each.chat?.seq === 3)
+  assert.deepEqual(printed.filter(each => each.chat).map(each => each.chat.text),
+    ['Hello from the scripted cogent.', 'This one is lost on the way.', 'And this one arrives.'])
+  type({ chat: 'Make the bass louder.' })
+  const said = await peer.until(() => peer.thread.messages.find(each => each.role === 'user'), { what: 'the user\'s message' })
+  assert.deepEqual([said.seq, said.text, peer.state.effects], [4, 'Make the bass louder.', 1])
+  await line('the user\'s own message', each => each.chat?.seq === 4 && each.chat.role === 'user')
+  peer.setChatState({ busy: true, activity: 'Listening to the bass' })
+  await line('that the cogent works', each => each.chat_state?.busy && each.chat_state.activity === 'Listening to the bass')
+  peer.say('By how much?', { asks: true })
+  peer.setChatState({ busy: false })
+  await line('the cogent\'s question', each => each.chat?.seq === 5 && each.chat.role === 'cogent' && each.chat.asks === true)
+  await line('that the cogent rests', each => each.chat_state?.busy === false)
+  type({ chat: 'A little.' })
+  await peer.until(() => peer.thread.messages.at(-1).text === 'A little.', { what: 'the user\'s answer' })
+  type({ quit: true })
+  await new Promise(done => session.on('exit', done))
+  session = null
+  assert.equal(peer.received.filter(each => each.frame.method === 'hello').length, lmmsHellos + 1)
+  assert.deepEqual(printed.filter(each => each.error || each.not_sent), [])
+  // LMMS, still connected, was pushed all of it too, and missed nothing more.
+  assert.equal(peer.received.filter(each => each.connection === link.index && each.frame.method === 'chat.history').length, 2)
 
   clearTimeout(limit)
-  const verdict = `PASS scripted cogent: ${affordances.actuators.length} actuators, ${affordances.sensors.length} sensors, ` +
-    `${seen.sensors.project.length} project pushes of ${Buffer.byteLength(JSON.stringify(outline))} bytes for a project of ` +
-    `${Buffer.byteLength(JSON.stringify(project))}, and a bar heard in ${heard.bytes} bytes`
+  const verdict = `PASS scripted cogent: ${hello.actuators.length} actuators, ${hello.sensors.length} sensors, ` +
+    `${pushes('project').length} project pushes of ${Buffer.byteLength(JSON.stringify(outline))} bytes for a project of ` +
+    `${Buffer.byteLength(JSON.stringify(project))}, a bar heard in ${heard.bytes} bytes, and ${peer.thread.messages.length} chat messages`
   if (process.env.AIDE_TEST_HOLD) {
     console.log(`${verdict}\nHolding: LMMS stays open, the chat is answered and the user's actions are printed. Quit LMMS to end.`)
     held = true
+    // Only what comes from now on: the checks' own messages are not the person's.
+    const forever = { timeoutMs: 2 ** 31 - 1, from: peer.mark() }
+    ;(async () => {
+      for (;;) {
+        const sent = await peer.waitFor(frame => frame.method === 'chat.send', forever)
+        console.log(`chat.send: ${sent.frame.params.text}`)
+        peer.say(`The scripted cogent heard: ${sent.frame.params.text}`)
+      }
+    })()
+    for (;;) console.log(`user_action: ${JSON.stringify((await peer.sense('user_action', forever)).frame.params.events)}`)
   } else {
     finish(0, verdict)
   }
