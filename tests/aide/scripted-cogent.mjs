@@ -451,7 +451,8 @@ try {
   if (process.env.AIDE_TEST_HOLD) {
     console.log(`${verdict}\nHolding: LMMS stays open, the chat is answered and the user's actions are printed. Quit LMMS to end.`)
     held = true
-    const forever = { timeoutMs: 2 ** 31 - 1 }
+    // Only what comes from now on: the checks' own messages are not the person's.
+    const forever = { timeoutMs: 2 ** 31 - 1, from: peer.mark() }
     ;(async () => {
       for (;;) {
         const sent = await peer.waitFor(frame => frame.method === 'chat.send', forever)
