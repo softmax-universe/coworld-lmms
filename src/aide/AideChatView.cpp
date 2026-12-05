@@ -24,9 +24,11 @@
 
 #include "AideChatView.h"
 
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMdiSubWindow>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QTextBrowser>
 #include <QVBoxLayout>
@@ -38,6 +40,9 @@
 
 namespace lmms::gui
 {
+
+using softmax::aide::Aide;
+using softmax::aide::AideChat;
 
 namespace
 {
@@ -52,32 +57,36 @@ QColor mixed(const QColor& from, const QColor& to, double share)
 } // namespace
 
 AideChatView::AideChatView(AideSurface* surface) :
-	m_surface(surface),
+	m_aide(surface->aide()),
 	m_messages(new QTextBrowser(this)),
 	m_input(new QLineEdit(this)),
-	m_status(new QLabel(this))
+	m_status(new QLabel(this)),
+	m_stop(new QPushButton(tr("Stop"), this))
 {
 	setWindowTitle(tr("Cogent"));
 	setMinimumSize(280, 200);
-	m_messages->setOpenExternalLinks(true);
-	m_input->setPlaceholderText(tr("Write to your cogent..."));
+	// The only links are this window's own, under a message that was not sent.
+	m_messages->setOpenLinks(false);
 	m_status->setWordWrap(true);
-	m_status->setText(surface->status());
+	m_stop->setToolTip(tr("Stop what your cogent is doing"));
 
+	auto* statusRow = new QHBoxLayout;
+	statusRow->addWidget(m_status, 1);
+	statusRow->addWidget(m_stop);
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(4, 4, 4, 4);
 	layout->setSpacing(4);
 	layout->addWidget(m_messages, 1);
-	layout->addWidget(m_status);
+	layout->addLayout(statusRow);
 	layout->addWidget(m_input);
 
+	AideChat* chat = m_aide->chat();
 	connect(m_input, &QLineEdit::returnPressed, this, &AideChatView::send);
-	connect(surface, &AideSurface::chatMessage, this, &AideChatView::append);
-	connect(surface, &AideSurface::chatCleared, m_messages, &QTextBrowser::clear);
-	connect(surface, &AideSurface::statusChanged, m_status, &QLabel::setText);
-	connect(surface, &AideSurface::chatBusy, this, [this](bool busy) {
-		m_status->setText(busy ? tr("Your cogent is working...") : m_surface->status());
-	});
+	connect(m_stop, &QPushButton::clicked, chat, &AideChat::cancel);
+	connect(m_messages, &QTextBrowser::anchorClicked, this, &AideChatView::followLink);
+	connect(chat, &AideChat::changed, this, &AideChatView::draw);
+	connect(m_aide, &Aide::connectionChanged, this, &AideChatView::drawStatus);
+	draw();
 
 	QMdiSubWindow* window = getGUI()->mainWindow()->addWindowedWidget(this);
 	window->setAttribute(Qt::WA_DeleteOnClose, false);
@@ -86,21 +95,51 @@ AideChatView::AideChatView(AideSurface* surface) :
 	parentWidget()->hide();
 }
 
-void AideChatView::append(const QString& role, const QString& name, const QString& text)
+// The thread as the cogent has it, then what the user wrote that it has not taken yet.
+void AideChatView::draw()
 {
-	const bool user = role == "user";
-	const QString who = user ? tr("You") : (name.isEmpty() ? tr("Cogent") : name);
+	const AideChat* chat = m_aide->chat();
 	// Told apart at a glance: the user's messages on the right, in the colour of a selection, and the
 	// cogent's on the left, a shade off the panel's own. Both are taken from the theme LMMS wears.
 	const QPalette colors = m_messages->palette();
-	const QColor back = mixed(colors.color(QPalette::Base),
-		colors.color(user ? QPalette::Highlight : QPalette::Text), user ? 0.4 : 0.1);
-	const QString said = QString("<td bgcolor=\"%1\"><b>%2</b><br>%3</td>").arg(back.name(), who.toHtmlEscaped(),
-		text.toHtmlEscaped().replace("\n", "<br>"));
-	const QString space = "<td width=\"15%\"></td>";
-	m_messages->append(QString("<table width=\"100%\" cellspacing=\"0\" cellpadding=\"7\"><tr>%1%2</tr></table>")
-		.arg(user ? space : said, user ? said : space));
+	const auto paragraph = [&colors](bool user, const QString& text, const QString& note = {}) {
+		const QColor back = mixed(colors.color(QPalette::Base),
+			colors.color(user ? QPalette::Highlight : QPalette::Text), user ? 0.4 : 0.1);
+		const QString said = QString("<td bgcolor=\"%1\"><b>%2</b><br>%3%4</td>").arg(back.name(),
+			(user ? tr("You") : tr("Cogent")).toHtmlEscaped(), text.toHtmlEscaped().replace("\n", "<br>"), note);
+		const QString space = "<td width=\"15%\"></td>";
+		return QString("<table width=\"100%\" cellspacing=\"0\" cellpadding=\"7\"><tr>%1%2</tr></table>")
+			.arg(user ? space : said, user ? said : space);
+	};
+	QString html;
+	for (const auto& message : chat->messages())
+	{
+		html += paragraph(message.role == "user", message.text);
+	}
+	for (const auto& unsent : chat->pending())
+	{
+		const QString note = !unsent.error ? tr("Sending...").toHtmlEscaped()
+			: QString("%1 <a href=\"retry:%2\">%3</a> · <a href=\"discard:%2\">%4</a>").arg(
+				tr("Not sent: %1").arg(unsent.error->message).toHtmlEscaped(), unsent.id,
+				tr("Send again").toHtmlEscaped(), tr("Discard").toHtmlEscaped());
+		html += paragraph(true, unsent.text, "<br><i>" + note + "</i>");
+	}
+	m_messages->setHtml(html);
 	m_messages->verticalScrollBar()->setValue(m_messages->verticalScrollBar()->maximum());
+	// A question from the cogent is answered by the next message.
+	const bool asked = !chat->messages().isEmpty() && chat->messages().last().role == "cogent" && chat->messages().last().asks;
+	m_input->setPlaceholderText(asked ? tr("Answer your cogent...") : tr("Write to your cogent..."));
+	drawStatus();
+}
+
+// What the cogent is doing, how its last work ended if it failed, or where the connection is.
+void AideChatView::drawStatus()
+{
+	const auto& state = m_aide->chat()->state();
+	if (state.busy) { m_status->setText(state.activity.isEmpty() ? tr("Your cogent is working...") : state.activity); }
+	else if (state.error) { m_status->setText(state.error->message); }
+	else { m_status->setText(m_aide->connection().status); }
+	m_stop->setVisible(state.busy);
 }
 
 void AideChatView::send()
@@ -108,7 +147,13 @@ void AideChatView::send()
 	const QString text = m_input->text().trimmed();
 	if (text.isEmpty()) { return; }
 	m_input->clear();
-	m_surface->sendChat(text);
+	m_aide->chat()->send(text);
+}
+
+void AideChatView::followLink(const QUrl& link)
+{
+	if (link.scheme() == "retry") { m_aide->chat()->retry(link.path()); }
+	else if (link.scheme() == "discard") { m_aide->chat()->discard(link.path()); }
 }
 
 } // namespace lmms::gui

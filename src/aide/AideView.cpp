@@ -192,7 +192,9 @@ QJsonObject seenInMixer(MixerView* view)
 		{"name", Engine::mixer()->mixerChannel(channel->channelIndex())->m_name}}}};
 }
 
-QJsonObject seenView()
+} // namespace
+
+QJsonObject aide::describeView()
 {
 	GuiApplication* gui = getGUI();
 	if (!gui || !gui->mainWindow()) { return {}; }
@@ -220,47 +222,11 @@ QJsonObject seenView()
 	return view;
 }
 
-/*! Says when what the user sees has changed.
- *
- *  LMMS has no signal for a selection, and its windows report in a dozen
- *  different ways, so this looks four times a second and compares. What it
- *  compares is small: the windows, and what is selected in them.
- */
-class AideViewWatcher : public QObject
-{
-public:
-	explicit AideViewWatcher(AideSurface& surface) :
-		QObject(&surface),
-		m_surface(surface)
-	{
-		m_timer.setInterval(250);
-		connect(&m_timer, &QTimer::timeout, this, &AideViewWatcher::look);
-		m_timer.start();
-	}
-
-private:
-	void look()
-	{
-		// While a project loads, its windows are between two states.
-		if (!m_surface.sensorEnabled("view") || Engine::getSong()->isLoadingProject()) { return; }
-		const QJsonObject view = seenView();
-		if (view == m_seen) { return; }
-		m_seen = view;
-		m_surface.sensorChanged("view");
-	}
-
-	AideSurface& m_surface;
-	QJsonObject m_seen;
-	QTimer m_timer;
-};
-
-} // namespace
-
 void registerAideView(AideSurface& surface)
 {
 	// LMMS without its window shows nothing.
 	if (!getGUI()) { return; }
-	surface.registerSensor("view",
+	surface.addSensor("view",
 		"What the user has in front of them, which the project does not say. `windows` are the open ones, the "
 		"front one first: `song_editor`, `pattern_editor`, `piano_roll`, `automation_editor`, `mixer`, an "
 		"`instrument` or `sample_track` with its `track`, and others by `title`. `cogent_chat` is the chat with "
@@ -269,10 +235,18 @@ void registerAideView(AideSurface& surface)
 		"`pattern_editor` its `pattern`, `piano_roll` its `clip` and the `selected_notes`, `automation_editor` "
 		"its `clip`, and `mixer` the selected `channel`. Clips, tracks and channels have the ids the project "
 		"gives them. \"This clip\", \"these notes\" or \"what I selected\" in the chat means what is here. Pushed "
-		"each time any of it changes, as often as four times a second: `configure_sensor` slows it or turns it "
-		"off.",
-		250, [] { return QJsonValue(seenView()); });
-	new AideViewWatcher(surface);
+		"each time any of it changes, as often as four times a second.",
+		AideSubscribe::state(250, [] { return QJsonValue(aide::describeView()); }));
+	// LMMS has no signal for a selection, and its windows report in a dozen different ways. So the sensor is
+	// said to have changed four times a second: while the cogent is subscribed the SDK reads it then, no more
+	// often than the cogent asked, and pushes only a view that differs from the last.
+	auto* timer = new QTimer(&surface);
+	timer->setInterval(250);
+	QObject::connect(timer, &QTimer::timeout, &surface, [&surface] {
+		// While a project loads, its windows are between two states.
+		if (!Engine::getSong()->isLoadingProject()) { surface.aide()->sensorChanged("view"); }
+	});
+	timer->start();
 }
 
 } // namespace lmms

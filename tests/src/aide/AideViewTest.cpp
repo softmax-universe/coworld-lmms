@@ -24,8 +24,11 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QLabel>
+#include <QLineEdit>
 #include <QMdiArea>
 #include <QMdiSubWindow>
+#include <QPushButton>
 #include <QTemporaryDir>
 #include <QTextBrowser>
 #include <QTextTable>
@@ -33,7 +36,7 @@
 
 #include "AideChatView.h"
 #include "AideDescribe.h"
-#include "AideSurface.h"
+#include "AideTestCogent.h"
 #include "AudioDummy.h"
 #include "AudioEngine.h"
 #include "AutomationEditor.h"
@@ -61,17 +64,21 @@ using namespace lmms;
 using namespace lmms::gui;
 
 // LMMS with its real window, drawn nowhere: main() below asks Qt for a screen
-// that is not one. The user's part is played through the window's own
-// classes, as its menus, clicks and drags do. The surface is never connected.
+// that is not one. The window makes its AIDE surface as it does for a user,
+// and that surface connects to a cogent that lives in this test
+// (AideTestCogent.h). The user's part is played through the window's own
+// classes, as its menus, clicks and drags do; the cogent's part is asked and
+// seen as a cogent asks and sees it.
 class AideViewTest : public QObject
 {
 	Q_OBJECT
 private:
-	AideSurface* m_surface = nullptr;
+	AideTestCogent* m_cogent = nullptr;
 	QTemporaryDir m_home;
 	qint64 m_track = 0, m_clip = 0;
+	qsizetype m_pushes = 0;
 
-	QJsonObject view() { return m_surface->readSensor("view").toObject(); }
+	QJsonObject view() { return aide::describeView(); }
 
 	QStringList windows()
 	{
@@ -83,23 +90,22 @@ private:
 		return kinds;
 	}
 
-	// True when the watcher says, within its next two looks, that the view changed.
-	bool noticed(QSignalSpy& due)
+	// True when the cogent is pushed the view as it is now, within the sensor's next looks, and had not
+	// been pushed it since the last call.
+	bool noticed()
 	{
-		const auto told = [&due] {
-			for (const auto& signal : due) { if (signal.at(0).toString() == "view") { return true; } }
-			return false;
-		};
-		const bool seen = QTest::qWaitFor(told, 1000);
-		due.clear();
-		return seen;
+		const bool pushed = QTest::qWaitFor([this] { return m_cogent->senses("view").size() > m_pushes; }, 1000);
+		// Until it rests: a window that comes to the front may take two looks to settle.
+		QTest::qWait(600);
+		m_pushes = m_cogent->senses("view").size();
+		return pushed && m_cogent->newest("view") == view();
 	}
 
 	QJsonObject actuate(const QString& actuator, const QJsonObject& args)
 	{
-		const QJsonObject answer = m_surface->act({{"kind", "actuate"}, {"actuator", actuator}, {"args", args}});
-		if (!answer.value("ok").toBool()) { qWarning() << actuator << answer; }
-		return answer.value("result").toObject();
+		const QJsonObject answer = m_cogent->act(actuator, args);
+		if (!answer.contains("result")) { qWarning() << actuator << answer; }
+		return answer.value("result").toObject().value("result").toObject();
 	}
 
 	void front(QWidget* window)
@@ -125,19 +131,16 @@ private slots:
 		config.close();
 		ConfigManager::inst()->loadConfigFile(config.fileName());
 
-		// The window would make a surface of its own, and connect it to the user's cogent.
-		qputenv("LMMS_AIDE", "0");
+		// Before the window: where its surface connects is read when it is made.
+		qunsetenv("LMMS_AIDE");
+		m_cogent = new AideTestCogent;
 		NotePlayHandleManager::init();
 		new GuiApplication();
 		// The silent devices, by the names LMMS knows them by: under any other it opens the default one.
 		QCOMPARE(Engine::audioEngine()->audioDevName(), AudioDummy::name());
 		Engine::getSong()->createNewProject();
 		Engine::projectJournal()->setJournalling(true);
-
-		m_surface = new AideSurface(this);
-		registerAideSensors(*m_surface);
-		registerAideView(*m_surface);
-		registerAideActuators(*m_surface);
+		QVERIFY(m_cogent->greeted());
 
 		const QJsonObject track = actuate("add_track", {{"type", "instrument"}, {"name", "Bass"}});
 		m_track = track.value("id").toInteger();
@@ -153,12 +156,17 @@ private slots:
 
 	void theSensorIsOfferedWithTheOthers()
 	{
-		QStringList names;
-		for (const auto& sensor : m_surface->affordances().value("sensors").toArray())
-		{
-			names.append(sensor.toObject().value("name").toString());
-		}
-		QVERIFY2(names.contains("view"), qPrintable(names.join(", ")));
+		const QStringList names = m_cogent->registered("sensors");
+		QCOMPARE(names, (QStringList{"project", "transport", "user_action", "levels", "library", "audio", "view"}));
+		QCOMPARE(m_cogent->registration("sensors", "view").value("subscribe").toObject(),
+			(QJsonObject{{"reports", "state"}, {"min_interval_ms", 250}}));
+		QVERIFY(!m_cogent->registration("sensors", "view").contains("pull"));
+		QCOMPARE(m_cogent->registered("actuators").size(), 27);
+
+		// Subscribed to, it is pushed at once as it is.
+		QVERIFY(m_cogent->subscribe("view").contains("result"));
+		QVERIFY(noticed());
+		QCOMPARE(m_cogent->senses("view").first().value("seq").toInt(), 1);
 	}
 
 	void theOpenWindowsAreListedFrontFirst()
@@ -169,24 +177,23 @@ private slots:
 		QVERIFY(!windows().contains("piano_roll"));
 		QVERIFY(!view().contains("piano_roll"));
 
-		QSignalSpy due(m_surface, &AideSurface::sensorDue);
 		front(gui->mixerView());
 		QCOMPARE(windows().first(), "mixer");
-		QVERIFY(noticed(due));
+		QVERIFY(noticed());
 
 		front(gui->songEditor());
 		QCOMPARE(windows().first(), "song_editor");
 		QVERIFY(windows().indexOf("mixer") > 0);
-		QVERIFY(noticed(due));
+		QVERIFY(noticed());
 
 		// As the mixer's entry in the View menu does when it is open.
 		gui->mixerView()->parentWidget()->hide();
 		QVERIFY(!windows().contains("mixer"));
 		QVERIFY(!view().contains("mixer"));
-		QVERIFY(noticed(due));
+		QVERIFY(noticed());
 
 		// Nothing changes: nothing is told.
-		QVERIFY(!noticed(due));
+		QVERIFY(!noticed());
 	}
 
 	void theClipInThePianoRollAndItsSelectedNotes()
@@ -194,7 +201,6 @@ private slots:
 		GuiApplication* gui = getGUI();
 		auto* clip = dynamic_cast<MidiClip*>(aide::objectOf(m_clip));
 		QVERIFY(clip);
-		QSignalSpy due(m_surface, &AideSurface::sensorDue);
 
 		// As a double click on the clip does.
 		gui->pianoRoll()->setCurrentMidiClip(clip);
@@ -205,7 +211,7 @@ private slots:
 		QCOMPARE(roll.value("clip").toObject().value("track").toObject().value("id").toInteger(), m_track);
 		QCOMPARE(roll.value("clip").toObject().value("track").toObject().value("name").toString(), "Bass");
 		QCOMPARE(roll.value("selected_note_count").toInt(), 0);
-		QVERIFY(noticed(due));
+		QVERIFY(noticed());
 
 		// As a click on the second note does.
 		clip->notes().at(1)->setSelected(true);
@@ -215,18 +221,17 @@ private slots:
 		QCOMPARE(note.value("pos").toInt(), 48);
 		QCOMPARE(note.value("key").toInt(), 39);
 		QCOMPARE(note.value("len").toInt(), 48);
-		QVERIFY(noticed(due));
+		QVERIFY(noticed());
 
 		clip->notes().at(1)->setSelected(false);
 		QCOMPARE(view().value("piano_roll").toObject().value("selected_note_count").toInt(), 0);
-		QVERIFY(noticed(due));
+		QVERIFY(noticed());
 	}
 
 	void theClipsSelectedInTheSongEditor()
 	{
 		GuiApplication* gui = getGUI();
 		front(gui->songEditor());
-		QSignalSpy due(m_surface, &AideSurface::sensorDue);
 		QJsonObject song = view().value("song_editor").toObject();
 		QCOMPARE(song.value("selected_clip_count").toInt(), 0);
 		QCOMPARE(song.value("bars").toArray().at(0).toInt(), 1);
@@ -245,11 +250,11 @@ private slots:
 		const QJsonObject clip = song.value("selected_clips").toArray().at(0).toObject();
 		QCOMPARE(clip.value("id").toInteger(), m_clip);
 		QCOMPARE(clip.value("track").toObject().value("id").toInteger(), m_track);
-		QVERIFY(noticed(due));
+		QVERIFY(noticed());
 
 		ours->setSelected(false);
 		QCOMPARE(view().value("song_editor").toObject().value("selected_clip_count").toInt(), 0);
-		QVERIFY(noticed(due));
+		QVERIFY(noticed());
 	}
 
 	void theMixerChannelTheUserChose()
@@ -259,13 +264,12 @@ private slots:
 		const int added = Engine::mixer()->numChannels() - 1;
 		QVERIFY(added > 0);
 		front(gui->mixerView());
-		QSignalSpy due(m_surface, &AideSurface::sensorDue);
 		// As a click on the channel's strip does.
 		gui->mixerView()->setCurrentMixerChannel(added);
 		const QJsonObject channel = view().value("mixer").toObject().value("channel").toObject();
 		QCOMPARE(channel.value("index").toInt(), added);
 		QCOMPARE(channel.value("name").toString(), "Drums");
-		QVERIFY(noticed(due));
+		QVERIFY(noticed());
 	}
 
 	void anInstrumentsOwnWindowNamesItsTrack()
@@ -286,67 +290,88 @@ private slots:
 		QCOMPARE(window.value("track").toObject().value("id").toInteger(), m_track);
 	}
 
-	void aSensorTurnedOffIsNotWatched()
+	void aViewTheCogentDoesNotWatchIsNotPushed()
 	{
-		QVERIFY(m_surface->configureSensor("view", false));
-		QSignalSpy due(m_surface, &AideSurface::sensorDue);
+		QVERIFY(m_cogent->unsubscribe("view").contains("result"));
 		front(getGUI()->songEditor());
-		QVERIFY(!noticed(due));
-		QVERIFY(m_surface->configureSensor("view", true));
-		QVERIFY(noticed(due));
+		QVERIFY(!noticed());
+		// Subscribed to again, it is pushed as it is now, counted from 1.
+		QVERIFY(m_cogent->subscribe("view").contains("result"));
+		QVERIFY(noticed());
+		QCOMPARE(m_cogent->senses("view").last().value("seq").toInt(), 1);
+		QCOMPARE(m_cogent->newest("view").value("windows").toArray().at(0).toObject().value("window").toString(), "song_editor");
 	}
 
-	void theChatTellsTheUsersMessagesFromTheCogents()
+	void theChatWindowShowsTheThread()
 	{
-		auto* chat = new AideChatView(m_surface);
+		AideChatView* chat = getGUI()->getAideChatView();
+		QVERIFY(chat);
+		auto* messages = chat->findChild<QTextBrowser*>();
+		auto* input = chat->findChild<QLineEdit*>();
+		auto* status = chat->findChild<QLabel*>();
+		auto* stop = chat->findChild<QPushButton*>();
+		QVERIFY(messages && input && status && stop);
 		front(chat);
-		chat->parentWidget()->resize(380, 300);
-		const auto record = [](const QString& role, const QString& text) {
-			return QJsonObject{{"kind", "message"}, {"message", QJsonObject{{"role", role}, {"content", text}}}};
-		};
-		m_surface->takeHistory({{"items", QJsonArray{record("user", "Make the kick a little quieter."),
-			record("assistant", "Done: the kick's volume is 70 now, it was 100."), record("user", "Thanks.")}}});
+		QCOMPARE(windows().first(), "cogent_chat");
+		QCOMPARE(status->text(), "Connected to your cogent.");
+		QVERIFY(stop->isHidden());
+
+		// As the user does: types, and presses Return.
+		input->setFocus();
+		QTest::keyClicks(input, "Make the bass louder");
+		QTest::keyClick(input, Qt::Key_Return);
+		QVERIFY(input->text().isEmpty());
+		QVERIFY(QTest::qWaitFor([&] { return m_cogent->messages().size() == 1; }, 3000));
+		QCOMPARE(m_cogent->messages().last().toObject().value("text").toString(), "Make the bass louder");
+		// Shown as the user's once the cogent has it, and not as something still on its way.
+		QVERIFY(QTest::qWaitFor([&] { return messages->toPlainText().contains("Make the bass louder")
+			&& !messages->toPlainText().contains("Sending"); }, 3000));
+
+		// The cogent works, says what it is doing, and can be stopped.
+		m_cogent->notify("chat.state", {{"thread", "thread_test"}, {"busy", true}, {"activity", "Listening to the bass"}});
+		QVERIFY(QTest::qWaitFor([&] { return status->text() == "Listening to the bass"; }, 3000));
+		QVERIFY(!stop->isHidden());
+		m_cogent->say("By how much?", true);
+		m_cogent->notify("chat.state", {{"thread", "thread_test"}, {"busy", false}});
+		QVERIFY(QTest::qWaitFor([&] { return messages->toPlainText().contains("By how much?"); }, 3000));
+		QVERIFY(messages->toPlainText().indexOf("By how much?") > messages->toPlainText().indexOf("Make the bass louder"));
+		QVERIFY(stop->isHidden());
+		// A question: the next message is the answer.
+		QCOMPARE(input->placeholderText(), "Answer your cogent...");
+		QTest::keyClicks(input, "A little");
+		QTest::keyClick(input, Qt::Key_Return);
+		QVERIFY(QTest::qWaitFor([&] { return m_cogent->messages().size() == 3; }, 3000));
+		QVERIFY(QTest::qWaitFor([&] { return input->placeholderText() == "Write to your cogent..."; }, 3000));
 
 		// Each message is a row of two cells: the one that holds it, and the space beside it.
-		auto* shown = chat->findChild<QTextBrowser*>();
-		QVERIFY(shown);
-		QList<QTextTable*> messages;
-		for (QTextFrame* frame : shown->document()->rootFrame()->childFrames())
+		QList<QTextTable*> rows;
+		for (QTextFrame* frame : messages->document()->rootFrame()->childFrames())
 		{
-			if (auto* table = qobject_cast<QTextTable*>(frame)) { messages.append(table); }
+			if (auto* table = qobject_cast<QTextTable*>(frame)) { rows.append(table); }
 		}
-		QCOMPARE(messages.size(), 3);
-		const auto side = [](QTextTable* message) {
-			return message->cellAt(0, 0).firstCursorPosition().block().text().isEmpty() ? 1 : 0;
+		QCOMPARE(rows.size(), 3);
+		const auto side = [](QTextTable* row) {
+			return row->cellAt(0, 0).firstCursorPosition().block().text().isEmpty() ? 1 : 0;
 		};
-		const auto colour = [&side](QTextTable* message) {
-			return message->cellAt(0, side(message)).format().background().color();
-		};
+		const auto colour = [&side](QTextTable* row) { return row->cellAt(0, side(row)).format().background().color(); };
 		// The user's on the right and the cogent's on the left, each in a colour of its own.
-		QCOMPARE(side(messages.at(0)), 1);
-		QCOMPARE(side(messages.at(1)), 0);
-		QCOMPARE(side(messages.at(2)), 1);
-		QCOMPARE(colour(messages.at(0)), colour(messages.at(2)));
-		QVERIFY(colour(messages.at(0)) != colour(messages.at(1)));
+		QCOMPARE(side(rows.at(0)), 1);
+		QCOMPARE(side(rows.at(1)), 0);
+		QCOMPARE(side(rows.at(2)), 1);
+		QCOMPARE(colour(rows.at(0)), colour(rows.at(2)));
+		QVERIFY(colour(rows.at(0)) != colour(rows.at(1)));
 		// Neither is the panel's own colour, and the text can be read on both.
-		const QColor text = shown->palette().color(QPalette::Text);
-		for (QTextTable* message : messages)
+		const QColor text = messages->palette().color(QPalette::Text);
+		for (QTextTable* row : rows)
 		{
-			QVERIFY(colour(message) != shown->palette().color(QPalette::Base));
-			QVERIFY(std::abs(colour(message).lightness() - text.lightness()) > 90);
+			QVERIFY(colour(row) != messages->palette().color(QPalette::Base));
+			QVERIFY(std::abs(colour(row).lightness() - text.lightness()) > 90);
 		}
-		// AIDE_TEST_PICTURES names a directory to save what the panel draws in, to look at.
-		if (qEnvironmentVariableIsSet("AIDE_TEST_PICTURES"))
-		{
-			QTest::qWait(200);
-			QVERIFY(chat->parentWidget()->grab().save(qEnvironmentVariable("AIDE_TEST_PICTURES") + "/chat.png"));
-		}
-		chat->parentWidget()->hide();
 	}
 
 	void theValueIsSmall()
 	{
-		// It is pushed whole each time, so it must stay far below what a push may hold.
+		// It is pushed whole each time, so it must stay far below what a frame may hold.
 		QVERIFY(QJsonDocument(view()).toJson(QJsonDocument::Compact).size() < 8000);
 	}
 };

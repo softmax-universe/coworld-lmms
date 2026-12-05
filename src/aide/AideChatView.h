@@ -29,7 +29,14 @@
 
 class QLabel;
 class QLineEdit;
+class QPushButton;
 class QTextBrowser;
+class QUrl;
+
+namespace softmax::aide
+{
+class Aide;
+}
 
 namespace lmms
 {
@@ -40,7 +47,8 @@ namespace gui
 {
 
 //! A window in which the user writes to their cogent and reads its replies.
-//! It only shows the chat: what the cogent sees and does is AideSurface's.
+//! It draws the chat the AIDE SDK keeps: the thread's messages, what is not
+//! sent yet, and what the cogent is doing.
 class AideChatView : public QWidget
 {
 	Q_OBJECT
@@ -48,13 +56,16 @@ public:
 	explicit AideChatView(AideSurface* surface);
 
 private:
-	void append(const QString& role, const QString& name, const QString& text);
+	void draw();
+	void drawStatus();
 	void send();
+	void followLink(const QUrl& link);
 
-	AideSurface* m_surface;
+	softmax::aide::Aide* m_aide;
 	QTextBrowser* m_messages;
 	QLineEdit* m_input;
 	QLabel* m_status;
+	QPushButton* m_stop;
 };
 
 } // namespace gui
