@@ -60,7 +60,6 @@
 
 #include <QApplication>
 #include <QCursor>
-#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -72,6 +71,7 @@
 #include <QToolButton>
 #include <cstdio>
 #include <memory>
+#include <unistd.h>
 
 #include "AideDescribe.h"
 #include "AideSurface.h"
@@ -303,18 +303,8 @@ int main(int argc, char** argv)
 		say({{"pulled", QJsonObject{{"sensor", sensor}, {"args", args}, {"answer", shown(result)}}}});
 	});
 
-	QFile input;
-	if (!input.open(stdin, QIODevice::ReadOnly)) { return 2; }
 	QSocketNotifier readable(fileno(stdin), QSocketNotifier::Read);
-	QObject::connect(&readable, &QSocketNotifier::activated, [&] {
-		const QByteArray line = input.readLine();
-		if (line.isEmpty())
-		{
-			// The script closed its end: the session is over.
-			readable.setEnabled(false);
-			application->quit();
-			return;
-		}
+	const auto obey = [&](const QByteArray& line) {
 		const QJsonObject command = QJsonDocument::fromJson(line).object();
 		const bool mouse = command.contains("point") || command.contains("click") || command.contains("front")
 			|| command.contains("view") || command.contains("picture");
@@ -345,6 +335,27 @@ int main(int argc, char** argv)
 		else if (command.contains("project")) { say({{"project", aide::describeProject(AideDetail::Everything)}}); }
 		else if (command.contains("quit")) { application->quit(); }
 		else { say({{"error", QJsonObject{{"kind", "invalid"}, {"message", "Not a command: " + QString::fromUtf8(line.trimmed())}}}}); }
+	};
+	// Standard input is read as it comes and cut into lines here: commands sent together arrive together, and a
+	// reader that keeps the later ones to itself would leave them unread until something more arrived.
+	QByteArray unread;
+	QObject::connect(&readable, &QSocketNotifier::activated, [&] {
+		char chunk[65536];
+		const auto got = ::read(fileno(stdin), chunk, sizeof chunk);
+		if (got <= 0)
+		{
+			// The script closed its end: the session is over.
+			readable.setEnabled(false);
+			application->quit();
+			return;
+		}
+		unread.append(chunk, got);
+		for (auto end = unread.indexOf('\n'); end >= 0; end = unread.indexOf('\n'))
+		{
+			const QByteArray line = unread.left(end);
+			unread.remove(0, end + 1);
+			if (!line.trimmed().isEmpty()) { obey(line); }
+		}
 	});
 
 	// The window starts its own.
