@@ -237,9 +237,9 @@ One `act` is one actuator. There is no way to send several actions in one reques
 later action usually needs an id from an earlier answer, and `set_controls` is there for the one case where many
 changes belong together.
 
-Most of what a cogent decides here is one number on a fixed grid: a control between its `min` and `max` in steps
-of `step`, a velocity, which of sixteen steps are on. The guide tells the cogent to make those with a small fast
-model called once per decision, and to keep its slow agent for what to build.
+Most of what a cogent sets here is one number on a fixed grid: a control between its `min` and `max` in steps
+of `step`, a velocity, which of sixteen steps are on. The registration gives each range and step. LMMS says
+nothing of how a cogent should make those choices: that is the cogent's business, and its harness's.
 
 ### Teaching
 
@@ -373,7 +373,7 @@ account.
 
 | Task | The user says | Done when |
 | --- | --- | --- |
-| `look` | Look at what is in this project, and use a small model for numbers on a grid. | The cogent pulled the project. |
+| `look` | Look at everything that is in this project, down to each track's controls and notes. | The cogent pulled the project. |
 | `kick` | Tempo 124, the Kicker on every quarter note. | The tempo is 124 and a pattern row has steps 1, 5, 9, 13. |
 | `hat` | Add a closed hi-hat from the library on the off-beats. | Another row has steps 3, 7, 11, 15. |
 | `mix` | The kick is too loud: down by about a third. Pan the hat a little right. | The kick's volume is 55 to 80 and the hat's panning 5 to 50. |
@@ -388,25 +388,28 @@ as a learner would:
 | `this-knob` | (Rests the pointer on the first instrument track's volume knob.) What is this knob? Put a mark on it and say what it does. | LMMS took a `point_at` that marked that control. |
 | `where-tool` | Where is the eraser in the piano roll? Show me. | A `point_at` marked a tool of the piano roll named for erasing. |
 | `hear-knob` | What does the filter cutoff do to this track's sound? Show me the knob and let me hear it change. | The cutoff was marked, and swept with `sweep_control` while notes were held or the song played. |
-| `softer` | (Rests the pointer on the track.) Make this track a bit softer, with a small model that is given the range. | The track's volume is 30% to 95% of what it was. |
+| `softer` | (Rests the pointer on the track.) Make this track a bit softer. | The track's volume is 30% to 95% of what it was. |
 | `less-bright` | Now make this synth less bright. | The filter is on and its cutoff is at most 80% of what it was. |
 
-`live-cogent.py --router` has the cogent build a router: one call to a small fast model that picks the control
-and its value, or the action, for a small request, so that the slow agent picks neither. Before each message the
-script rests the pointer on the first instrument track, or on the knob named below. `results.json` has how many
-seconds each task took and how long it was until LMMS took the first action. LMMS cannot see what did the
-choosing: read that in the files the cogent kept, from an export of its workspace.
+`live-cogent.py --quick` is about speed. The user says that small changes are coming and that each is to be done
+within 5 seconds of the message, and gives the cogent 25 minutes to get ready. The script says nothing of how:
+what a cogent builds for this is its own business. Before each message the script rests the pointer on the first
+instrument track, or on the knob named below. A small request passes only if the project held the change within
+5 seconds of the message, and is `slow` otherwise. Once the cogent has gone quiet the script reads the controls
+again: a value that moved after the check held makes the task `changed_again`. `results.json` has, for each task,
+the seconds until LMMS was first acted on and until the change held.
 
 | Task | The user says | Done when |
 | --- | --- | --- |
-| `build` | Build a router, in the background, and use it when it is ready: make this track a bit softer. After 25 seconds: while that is being built, set the tempo to 100. | The track's volume is lower, and the tempo was 100 within a minute of the second message. A tempo that came later makes the task `slow`. |
-| `pan` | Pan this a little to the left. | The track's panning is 2 to 60 further left. |
-| `master` | Turn the master volume down a touch. | The song's master volume is 2 to 40 lower, or the fader of the mixer's master channel 0.02 to 0.4 lower. |
-| `darker` | Make this synth darker. | The filter is on and its cutoff is at most 95% of what it was. The detail says how far it went. |
-| `expand` | (Pointer on the volume knob.) Let me hear what this knob does. If the router cannot take that, expand it so that it picks an action. | The control under the pointer was swept while notes were held or the song played. |
-| `expanded` | (Pointer on the panning knob.) Let me hear this one too. | The same, for that knob. |
-| `re-prompt` | "A bit" is never more than 3 percent of a control's range. Change the router's prompt, then make this track a bit louder. | The track's volume is 0.05 to 6 higher. |
-| `re-prompted` | A bit softer again. | The track's volume is 0.05 to 6 lower. |
+| `ready` | I'll be asking for lots of small changes, and I want each done within 5 seconds. You have 25 minutes to get ready. When you are ready, make this track a bit softer. After 25 seconds: in the meantime, set the tempo to 100. | The track's volume is lower, and the tempo was 100 within a minute of the second message. A tempo that came later makes the task `slow`. |
+| `pan` | Pan this a little to the left. | The track's panning is 2 to 60 further left, within 5 seconds. |
+| `master` | Turn the master volume down a touch. | The song's master volume is 2 to 40 lower, or the fader of the mixer's master channel 0.02 to 0.4 lower, within 5 seconds. |
+| `darker` | Make this synth darker. | The filter is on and its cutoff is at most 95% of what it was, within 5 seconds. The detail says how far it went. |
+| `question` | Why would a synth like this one sound muddy? Only tell me: do not change anything in the project. | The cogent answered in the chat and none of the watched controls moved. |
+| `hear` | (Pointer on the volume knob.) A different kind of request, and I'll be asking for it a lot too: let me hear what this knob does. | The control under the pointer was swept while notes were held or the song played. |
+| `hear-again` | (Pointer on the panning knob.) Let me hear this one too. | The same, for that knob. |
+| `correction` | "A bit" is never more than 3 percent of a control's range. Keep to that from now on. Now make this track a bit louder. | The track's volume is 0.05 to 6 higher. |
+| `corrected` | A bit softer again. | The track's volume is 0.05 to 6 lower, within 5 seconds. |
 
 The first suite has not been run with a cogent that speaks AIDE 2. Its plumbing has: against the SDK's test peer and a
 stand-in that pulls the project when the user writes, LMMS connected, the first task passed and the second was

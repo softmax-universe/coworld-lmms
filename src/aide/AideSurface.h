@@ -79,7 +79,7 @@ public:
 	/*! Offers an actuator. `properties` are its arguments as a JSON Schema
 	 *  object's `properties`; one marked `"optional": true` need not be given.
 	 *  A numeric one gives `minimum`, `maximum` and `multipleOf` where it has
-	 *  them, so a small model can pick a value. */
+	 *  them. */
 	void addActuator(const QString& name, const QString& description, const QJsonObject& properties, Actuator run);
 	/*! Offers a sensor: with `subscribe` the cogent can watch it, with
 	 *  `reader` it can pull it, with arguments described as an actuator's are. */

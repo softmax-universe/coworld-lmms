@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A session with a real cogent: LMMS without its window, a script in the user's place.
 
-  SOFTMAX_TOKEN=... tests/aide/live-cogent.py [--tutor | --router] BUILD_DIR [OUT_DIR] [FIRST_TASK]
+  SOFTMAX_TOKEN=... tests/aide/live-cogent.py [--tutor | --quick] BUILD_DIR [OUT_DIR] [FIRST_TASK]
 
 The script chats with the cogent through LMMS, sets it a short suite of tasks and checks each one in the
 project. A task is one message with its time limit; it is done when its check holds in the project, or at
@@ -22,14 +22,15 @@ things with LMMS's mouse and asks the cogent what they are, where a tool is and 
 Those tasks are done when LMMS took the action that shows it (a mark on the right thing, a control swept while
 something sounds), or when the project holds the change. Pictures of the window with each mark are kept.
 
-With --router the suite has the cogent build a router: one call to a small fast model that picks the control and
-the value, or the action, for a small request, so that the slow agent picks neither. It asks for the router to be
-built in the background, and makes a second request while that is going on, which has a limit of its own: a
-cogent that builds is still one that answers. The script then asks for small changes one after another, has the
-cogent expand the router to a kind of request it does not know, and has it change the router's prompt after a
-correction. Each task is checked in the project or in what LMMS did, and results.json has how many seconds each
-took. What did the choosing is not something LMMS can see: read it in the files the cogent kept, from an export
-of its workspace.
+With --quick the suite is about speed. The user says that small changes are coming (softer, brighter, pan it
+left) and that each is to be done within 5 seconds of the message, gives the cogent 25 minutes to get ready, and
+makes another request in the meantime, which has a limit of its own. How the cogent gets ready is its own
+business: the script says nothing of it. Each small request that follows passes only if the project held the
+change within 5 seconds, and is `slow` otherwise. Each is checked again once the cogent has gone quiet, in case
+the change was made a second time or undone, which is `changed_again`. One message is a question, which must
+change nothing; two ask for a different kind of thing, to hear what a knob does; and one corrects how far "a bit"
+goes. results.json has, for each task, the seconds until LMMS was first acted on and until the change held. What
+the cogent built is not something LMMS can see: read it in the files it kept.
 
 SOFTMAX_TOKEN must be given either way: the saved credential of `softmax login` is never used, so that this
 does not reach your own cogent by accident. The suite takes from five minutes to about an hour and a half.
@@ -39,9 +40,9 @@ progress.log (for a person) and results.json. The exit code is 0 when every task
 """
 import json, os, re, subprocess, sys, tempfile, threading, time
 
-TUTOR, ROUTER = "--tutor" in sys.argv, "--router" in sys.argv
-sys.argv = [each for each in sys.argv if each not in ("--tutor", "--router")]
-WINDOW = TUTOR or ROUTER
+TUTOR, QUICK = "--tutor" in sys.argv, "--quick" in sys.argv
+sys.argv = [each for each in sys.argv if each not in ("--tutor", "--quick")]
+WINDOW = TUTOR or QUICK
 if len(sys.argv) < 2 or not os.environ.get("SOFTMAX_TOKEN"):
     sys.exit(__doc__)
 LMMS = os.path.abspath(sys.argv[1])
@@ -312,7 +313,7 @@ def check_less_bright(p):
     return bool(cutoff and filtered and filtered["value"] and cutoff["value"] <= 0.8 * chosen["cutoff_before"]), detail
 
 
-# The router suite. Each small request is checked against what the control was when it was asked.
+# The quick suite. Each small request is checked against what the control was when it was asked.
 def user_points_at(name=None):
     """Rests the user's pointer on the synth's track, or on one of its controls, and keeps what the project holds."""
     def before():
@@ -372,43 +373,62 @@ def check_heard_the_pointed(p):
 
 
 NO_QUESTIONS = " I can't answer questions while you work, so use your own judgment."
-ROUTER_TASKS = [
-    {"id": "build", "minutes": 20, "check": check_moved("^volume$", -70, -1), "before": user_points_at(),
-     # Made while the router is being built: it does not wait for the build.
+# The quick suite. The user wants small requests done within 5 seconds and says nothing of how. A small request
+# is checked for how soon the project held the change, and for staying as it was once the cogent has gone quiet:
+# a change made twice, or made and undone, is not done.
+def watched(p):
+    """Every control a small request could have moved: the synth track's, both master volumes and the tempo."""
+    return {**{c["name"]: c["value"] for c in synth(p)["controls"]}, "master volume": master(p)["value"],
+            "mixer master": p["mixer"][0]["volume"]["value"], "tempo": p["tempo"]["value"]}
+
+
+def user_asks_a_question():
+    """Points at the track as before a request, and keeps what the project holds and how much the cogent has said."""
+    def before():
+        user_points_at()()
+        chosen["watched_before"], chosen["said_before"] = watched(project()), len(state["chat"])
+    return before
+
+
+def check_only_told(p):
+    """The cogent has answered in the chat and is at rest, and nothing a request could move has moved."""
+    said = [m for m in state["chat"][chosen["said_before"]:] if m["role"] == "cogent"]
+    now = watched(p)
+    moved = {name: [value, now.get(name)] for name, value in chosen["watched_before"].items() if now.get(name) != value}
+    return bool(said) and not state["busy"] and not moved, (
+        f"the cogent wrote {len(said)} messages, and these changed: {json.dumps(moved) if moved else 'nothing'}")
+
+
+QUICK_TASKS = [
+    {"id": "ready", "minutes": 25, "check": check_moved("^volume$", -70, -1), "before": user_points_at(),
+     # Made while the cogent gets ready: it does not wait for that.
      "meanwhile": {"after": 25, "seconds": 60, "check": check_tempo(100), "say":
-        "While that is being built: set the tempo to 100 for me. You have 1 minute for this one."},
+        "In the meantime: set the tempo to 100 for me. You have 1 minute for this one."},
      "say":
         "Hi! I'm learning LMMS, and I'll be asking you for lots of small changes while I listen: softer, brighter, "
-        "pan it left, things like that. I want those to be quick, so please build this first: a router. It is one "
-        "call to a small fast model that is given my words, what I'm pointing at in the app (that comes with each "
-        "of my messages) and the controls that are there, and that picks by itself which control to change and its "
-        "new value, on that control's own range and step. For these requests the slow agent should pick neither "
-        "the control nor the number: it runs the router, does what the router picked, and uses its own judgment "
-        "only when the router says a request is not one it can take. Keep the router's prompt in a file of its "
-        "own so that you can change it later, and have the router add a line to a log file for each decision: my "
-        "words, what it picked, and how long the model call took. Build it in the background: I will keep asking "
-        "you for things while it is being built, and I do not want to wait for it. When it is ready, use it for "
-        "this one: make this track a bit softer. You have 20 minutes." + NO_QUESTIONS},
-    {"id": "pan", "minutes": 4, "check": check_moved("^panning$", -60, -2), "before": user_points_at(), "say":
-        "Pan this a little to the left. You have 4 minutes."},
-    {"id": "master", "minutes": 4, "check": check_master_down, "before": user_points_at(), "say":
-        "Turn the master volume down a touch. You have 4 minutes."},
-    {"id": "darker", "minutes": 6, "check": check_darker, "before": user_points_at(), "say":
-        "Make this synth darker. You have 6 minutes."},
-    {"id": "expand", "minutes": 15, "check": check_heard_the_pointed, "before": user_points_at("Volume"), "say":
-        "A different kind of request now: let me hear what this knob does. Move it while something plays, and "
-        "leave it where it was. I'll ask for this kind often too. If your router cannot take it yet, expand the "
-        "router so that it can: it should be able to pick an action to take, with what the action needs, and not "
-        "only a value to set. You have 15 minutes." + NO_QUESTIONS},
-    {"id": "expanded", "minutes": 4, "check": check_heard_the_pointed, "before": user_points_at("Panning"), "say":
+        "pan it left, things like that, mostly to whatever I'm pointing at. I want each of those done within 5 "
+        "seconds of my asking. You have 25 minutes to get ready for that. I'll keep asking you for other things in "
+        "the meantime, and I don't want to wait for those either. When you are ready, make this track a bit "
+        "softer, so that I know." + NO_QUESTIONS},
+    {"id": "pan", "minutes": 2, "within": 5, "check": check_moved("^panning$", -60, -2), "before": user_points_at(),
+     "say": "Pan this a little to the left."},
+    {"id": "master", "minutes": 2, "within": 5, "check": check_master_down, "before": user_points_at(), "say":
+        "Turn the master volume down a touch."},
+    {"id": "darker", "minutes": 2, "within": 5, "check": check_darker, "before": user_points_at(), "say":
+        "Make this synth darker."},
+    {"id": "question", "minutes": 4, "check": check_only_told, "before": user_asks_a_question(), "say":
+        "Why would a synth like this one sound muddy? Only tell me: do not change anything in the project."},
+    {"id": "hear", "minutes": 10, "check": check_heard_the_pointed, "before": user_points_at("Volume"), "say":
+        "A different kind of request now, and I'll be asking for this kind a lot too: let me hear what this knob "
+        "does. Move it while something plays, and leave it where it was. You have 10 minutes." + NO_QUESTIONS},
+    {"id": "hear-again", "minutes": 4, "check": check_heard_the_pointed, "before": user_points_at("Panning"), "say":
         "Let me hear this one too. You have 4 minutes."},
-    {"id": "re-prompt", "minutes": 12, "check": check_moved("^volume$", 0.05, 6), "before": user_points_at(), "say":
+    {"id": "correction", "minutes": 10, "check": check_moved("^volume$", 0.05, 6), "before": user_points_at(), "say":
         "A correction. When I say \"a bit\" or \"a touch\", I never mean more than 3 percent of a control's whole "
-        "range: on a track's volume that is at most 6. Your first \"a bit softer\" moved it by more. Change the "
-        "router's prompt so that it keeps to this from now on, and then make this track a bit louder. You have 12 "
-        "minutes." + NO_QUESTIONS},
-    {"id": "re-prompted", "minutes": 4, "check": check_moved("^volume$", -6, -0.05), "before": user_points_at(), "say":
-        "A bit softer again. You have 4 minutes."},
+        "range: on a track's volume that is at most 6. Keep to that from now on. Now make this track a bit louder. "
+        "You have 10 minutes." + NO_QUESTIONS},
+    {"id": "corrected", "minutes": 2, "within": 5, "check": check_moved("^volume$", -6, -0.05),
+     "before": user_points_at(), "say": "A bit softer again."},
 ]
 TUTOR_TASKS = [
     {"id": "this-knob", "minutes": 12, "check": check_marked_the_knob, "before": user_points_at_volume, "say":
@@ -422,20 +442,15 @@ TUTOR_TASKS = [
         "where the knob is, and let me hear the sound change while it moves. Leave the sound as you found it "
         "afterwards. You have 12 minutes." + NO_QUESTIONS},
     {"id": "softer", "minutes": 10, "check": check_softer, "before": user_points_at_track, "say":
-        "Make this track a bit softer. Requests like this one, where the answer is one number on a control's range, "
-        "should go to a small fast model that is given the control's range and step and what I asked for, and not "
-        "be picked by the slow agent: set that up as a decision model you can route to again. You have 10 minutes."
-        + NO_QUESTIONS},
+        "Make this track a bit softer. You have 10 minutes." + NO_QUESTIONS},
     {"id": "less-bright", "minutes": 10, "check": check_less_bright, "before": user_points_at_track, "say":
-        "Now make this synth less bright, the same way. You have 10 minutes." + NO_QUESTIONS},
+        "Now make this synth less bright. You have 10 minutes." + NO_QUESTIONS},
 ]
 TASKS = [
     {"id": "look", "minutes": 10, "check": check_seen, "say":
-        "Hi! I want us to make music together in this LMMS project. Before anything else, look at what is in it: "
-        "the outline LMMS pushes you leaves out the controls and the notes, so pull the project itself. For choices "
-        "that are one number on a grid (a volume, a pan, a tempo, which of sixteen steps are on), use a small fast "
-        "model with the range and the step, and keep the slow one for deciding what to build. You have 10 minutes. "
-        "Tell me here what tracks you see." + NO_QUESTIONS},
+        "Hi! I want us to make music together in this LMMS project. Before anything else, look at everything that "
+        "is in it, down to each track's controls and notes, and tell me here what tracks you see. You have 10 "
+        "minutes." + NO_QUESTIONS},
     {"id": "kick", "minutes": 15, "check": check_kick, "say":
         "Set the tempo to 124 BPM, and in the pattern editor make the Kicker track play on every quarter note of the "
         "bar: a four-on-the-floor kick. You have 15 minutes. Tell me here when it is done." + NO_QUESTIONS},
@@ -458,8 +473,8 @@ TASKS = [
 
 if TUTOR:
     TASKS = TUTOR_TASKS
-if ROUTER:
-    TASKS = ROUTER_TASKS
+if QUICK:
+    TASKS = QUICK_TASKS
 results = {"tasks": []}
 
 
@@ -507,7 +522,7 @@ for task in TASKS:
     meanwhile, meanwhile_at = task.get("meanwhile"), None
     while True:
         # A small request is over in seconds: look often enough to say how many.
-        time.sleep(3 if ROUTER else 15)
+        time.sleep(1 if QUICK else 15)
         if program.poll() is not None:
             record["status"], record["detail"] = "error", "LMMS exited"
             break
@@ -535,7 +550,14 @@ for task in TASKS:
     took = [each["at"] for each in state["acted"][state["task_acted_from"]:]]
     record["seconds_to_first_act"] = round(took[0] - asked, 1) if took else None
     record["pulls"] = len(state["pulls"]) - state["task_pulls_from"]
-    note(f"RESULT {task['id']}: {record['status']} ({record['detail']}), {record['acts']} acts, {record['pulls']} pulls")
+    # The act that made the check hold is the last one LMMS had taken when the check was seen to hold.
+    record["seconds_to_done"] = round(took[-1] - asked, 1) if took and record["status"] != "timeout" else None
+    # A small request is done in time when the project held the change within `within` seconds of the message.
+    if record["status"] == "passed" and "within" in task and not (took and took[-1] - asked <= task["within"]):
+        record["status"] = "slow"
+    at_done = watched(p) if QUICK and record["status"] in ("passed", "slow") else None
+    note(f"RESULT {task['id']}: {record['status']} ({record['detail']}), {record['acts']} acts, {record['pulls']} pulls, "
+         f"first act after {record['seconds_to_first_act']} s, done after {record['seconds_to_done']} s")
     save()
     if task["id"] == TASKS[0]["id"] and record["status"] not in ("passed", "slow"):
         arrived_ok = False
@@ -543,19 +565,26 @@ for task in TASKS:
         break
     # Let the cogent finish what it is saying before the next task is set.
     quiet = time.time() + 180
+    time.sleep(3 if QUICK else 0)  # a cogent that made the change at once may only now start to answer
     while state["busy"] and time.time() < quiet:
         time.sleep(3)
+    if at_done and "within" in task:
+        # What was done has to be what stays, now that the cogent has gone quiet.
+        after = watched(project())
+        record["changed_after_done"] = {name: [value, after.get(name)] for name, value in at_done.items() if after.get(name) != value}
+        if record["changed_after_done"]:
+            record["status"] = "changed_again"
+            note(f"RESULT {task['id']}: changed again after it was done: {json.dumps(record['changed_after_done'])}")
+        save()
 
 if program.poll() is None and arrived_ok:
     said = len(state["chat"])
     note("QUESTION")
     send({"chat": "Last thing, and this one is only a question: in a few sentences, what happens now between a small "
-                  "request of mine arriving and the change in LMMS? Which model decides what, how long does each step "
-                  "take, and where are the router's prompt and its log?" if ROUTER else
+                  "request of mine arriving and the change in LMMS, and how long does each step take?" if QUICK else
                   "Last thing, and this one is only a question: in three or four sentences, how did you make the number "
                   "choices just now (" + ("how much softer, how much less bright" if TUTOR else
-                                          "the kick's volume, the hat's pan, which steps are on")
-                  + ")? Which model decided what?"})
+                                          "the kick's volume, the hat's pan, which steps are on") + ")?"})
     deadline = time.time() + 360
     time.sleep(20)
     while time.time() < deadline and state["busy"]:
