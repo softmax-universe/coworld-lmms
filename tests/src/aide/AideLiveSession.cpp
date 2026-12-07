@@ -262,12 +262,15 @@ int main(int argc, char** argv)
 
 	using namespace softmax::aide;
 	Aide* aide = surface.aide();
-	QObject::connect(aide, &Aide::connectionChanged, [](const AideConnection& connection) {
+	const auto sayConnection = [](const AideConnection& connection) {
 		QJsonObject line{{"status", connection.status}, {"present", connection.present}, {"ready", connection.ready}};
 		if (!connection.workspace.isEmpty()) { line.insert("workspace", connection.workspace); }
 		if (connection.error) { line.insert("error", shown(*connection.error)); }
 		say({{"connection", line}});
-	});
+	};
+	QObject::connect(aide, &Aide::connectionChanged, sayConnection);
+	// A relay on this machine has answered before this line is reached: say where the link stands now.
+	sayConnection(aide->connection());
 	QObject::connect(aide, &Aide::errorOccurred, [](const AideError& error) { say({{"error", shown(error)}}); });
 	QObject::connect(aide->chat(), &AideChat::messageAdded, [](const AideMessage& message) { say({{"chat", message.json}}); });
 	QObject::connect(aide->chat(), &AideChat::stateChanged, [](const AideChatState& state) {
