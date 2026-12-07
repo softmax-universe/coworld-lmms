@@ -36,7 +36,6 @@
 #include <QPointer>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QStackedWidget>
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
@@ -178,7 +177,16 @@ private:
 			hide();
 			return;
 		}
-		const QRect ring = QRect(m_on->mapTo(window, seen.topLeft()), seen.size()).adjusted(-Margin, -Margin, Margin, Margin);
+		const QRect lies(m_on->mapTo(window, seen.topLeft()), seen.size());
+		// Another window laid over what is marked hides the mark too. The window is asked what lies there for
+		// the mouse, which the marks themselves never do.
+		const QWidget* top = m_on == window ? m_on.data() : window->childAt(lies.center());
+		if (top != m_on && !m_on->isAncestorOf(top))
+		{
+			hide();
+			return;
+		}
+		const QRect ring = lies.adjusted(-Margin, -Margin, Margin, Margin);
 		QRect all = ring.adjusted(-Spread - 2, -Spread - 2, Spread + 2, Spread + 2);
 		QRect bubble;
 		if (!m_label.isEmpty())
@@ -243,10 +251,17 @@ void bringForward(QWidget* widget)
 			// LMMS's own tabs do not say which of them holds a widget.
 			for (int tab = 0; tab < 16 && each->isHidden(); ++tab) { tabs->setActiveTab(tab); }
 		}
-		else if (auto* stack = qobject_cast<QStackedWidget*>(around)) { stack->setCurrentWidget(each); }
 		if (auto* area = qobject_cast<QScrollArea*>(each))
 		{
 			if (area->widget() && area->widget()->isAncestorOf(widget)) { area->ensureWidgetVisible(widget); }
+		}
+		else if (each->isWindow())
+		{
+			// A window the user pulled out of LMMS's own: its frame there stays hidden.
+			each->show();
+			each->raise();
+			each->activateWindow();
+			break;
 		}
 		else if (auto* window = qobject_cast<QMdiSubWindow*>(each))
 		{
@@ -257,18 +272,22 @@ void bringForward(QWidget* widget)
 	}
 }
 
-// The widget that draws a model, one that is on the screen before one that is not.
+// The widget that draws a model: one in the window in front before one elsewhere on the screen, and that
+// before one that is not on it. A track's volume has a knob in its row and another in its instrument's window.
 QWidget* widgetOf(const Model* model)
 {
+	const QMdiSubWindow* front = getGUI()->mainWindow()->workspace()->activeSubWindow();
+	QWidget* shown = nullptr;
 	QWidget* hidden = nullptr;
 	for (QWidget* each : QApplication::allWidgets())
 	{
 		const auto* view = dynamic_cast<ModelView*>(each);
 		if (!view || view->model() != model) { continue; }
-		if (each->isVisible()) { return each; }
-		hidden = each;
+		if (!each->isVisible()) { hidden = each; }
+		else if (front && front->isAncestorOf(each)) { return each; }
+		else if (!shown) { shown = each; }
 	}
-	return hidden;
+	return shown ? shown : hidden;
 }
 
 template<class View, class Of> View* viewOf(const Of* of, Of* (View::*get)())
@@ -344,13 +363,16 @@ QWidget* openControlsOf(Effect* effect)
 QWidget* knobOf(AutomatableModel* control)
 {
 	QWidget* knob = widgetOf(control);
-	if (knob) { return knob; }
-	// No window that shows it has been made yet: the one of the effect or the track it belongs to.
+	if (knob && knob->isVisible()) { return knob; }
+	// It is in a window that is closed or not made yet, or in a rack that another has taken the place of: the
+	// one of the effect or the track it belongs to.
 	for (QObject* each = control->parent(); each; each = each->parent())
 	{
 		if (auto* effect = dynamic_cast<Effect*>(each))
 		{
-			openControlsOf(effect);
+			// An effect's switch, mix, decay and gate are in its rack, and the rest in its own window.
+			EffectView* rack = shownInRack(effect);
+			if (!rack || !knob || !rack->isAncestorOf(knob)) { openControlsOf(effect); }
 			break;
 		}
 		if (auto* track = dynamic_cast<Track*>(each))
@@ -583,9 +605,11 @@ Place find(const QJsonObject& args, bool own, AideResult& error)
 	{
 		// A window is marked around its frame, and LMMS's own window around its workspace.
 		if (window == gui->mainWindow()) { return {gui->mainWindow()->workspace(), {}}; }
-		return {window->parentWidget() ? window->parentWidget() : window, {}};
+		// One the user pulled out of LMMS's own is a window itself, and its frame there is hidden.
+		return {window->isWindow() || !window->parentWidget() ? window : window->parentWidget(), {}};
 	}
-	QWidget* tool = toolNamed(window, args.value("tool").toString());
+	const QString wanted = args.value("tool").toString().trimmed();
+	QWidget* tool = wanted.isEmpty() ? nullptr : toolNamed(window, wanted);
 	if (!tool)
 	{
 		error = aideInvalid(QString("The window `%1` has no tool of that name. The `interface` sensor lists the tools of each window.").arg(name));

@@ -59,6 +59,8 @@ public:
 	{
 		m_timer.setInterval(StepMs);
 		connect(&m_timer, &QTimer::timeout, this, &AideMotion::step);
+		// The user's hand on a knob ends its motion at once, before the knob has moved under it.
+		connect(&surface, &AideSurface::userEdits, this, [this](qint64 object) { m_sweeps.remove(static_cast<jo_id_t>(object)); });
 	}
 
 	AideResult sweep(const QJsonObject& args)
@@ -90,6 +92,8 @@ public:
 		Sweep sweep;
 		if (!args.contains("to")) { return aideInvalid("`to` is the value to move the control to."); }
 		if (!within("from", control->value<float>(), sweep.from, error) || !within("to", 0, sweep.to, error)) { return error; }
+		sweep.from = aide::onGrid(control, sweep.from);
+		sweep.to = aide::onGrid(control, sweep.to);
 		const double seconds = args.value("seconds").toDouble();
 		if (!(seconds >= LeastSeconds && seconds <= MostSeconds))
 		{
@@ -106,9 +110,9 @@ public:
 			return aideBusy(QString("%1 controls are moving already.").arg(MostAtOnce));
 		}
 		sweep.passMs = static_cast<qint64>(seconds * 1000);
-		// A knob with a logarithmic scale, as a filter's cutoff has, is moved along its travel and not its value,
-		// which is how it moves under the user's hand. Where LMMS's own conversion does not come back to the
-		// ends it was given, the value itself is moved.
+		// A knob the user has given a logarithmic scale, or a plugin's port that has one, is moved along its
+		// travel and not its value, which is how it moves under the user's hand. Where LMMS's own conversion
+		// does not come back to the ends it was given, the value itself is moved.
 		sweep.fromTravel = control->inverseScaledValue(sweep.from);
 		sweep.toTravel = control->inverseScaledValue(sweep.to);
 		const float slack = (most - least) / 1000;
@@ -154,13 +158,16 @@ public:
 		for (const QJsonValue each : keys)
 		{
 			const int key = each.toInt();
-			// A key pressed again while it is held is held for as long as the newer press says.
-			const int press = ++m_presses[{id, key}];
+			// A key pressed again while it is held is held for as long as the newest press says: each press has
+			// a number of its own, and only the newest lets the key go.
+			const quint64 press = ++m_pressed;
+			m_presses[{id, key}] = press;
 			track->pianoModel()->handleKeyPress(key, velocity);
-			QTimer::singleShot(static_cast<int>(seconds * 1000), track, [this, track, id, key, press] {
+			QTimer::singleShot(static_cast<int>(seconds * 1000), this, [this, id, key, press] {
 				if (m_presses.value({id, key}) != press) { return; }
 				m_presses.remove({id, key});
-				track->pianoModel()->handleKeyRelease(key);
+				auto* held = dynamic_cast<InstrumentTrack*>(Engine::projectJournal()->journallingObject(id));
+				if (held) { held->pianoModel()->handleKeyRelease(key); }
 			});
 		}
 		return AideResult(QJsonObject{{"track", QJsonObject{{"id", aide::idOf(track)}, {"name", track->name()}}},
@@ -196,7 +203,7 @@ private:
 		const float value = sweep.alongTravel
 			? control->scaledValue(sweep.fromTravel + (sweep.toTravel - sweep.fromTravel) * along)
 			: sweep.from + (sweep.to - sweep.from) * along;
-		return qBound(qMin(sweep.from, sweep.to), value, qMax(sweep.from, sweep.to));
+		return aide::onGrid(control, qBound(qMin(sweep.from, sweep.to), value, qMax(sweep.from, sweep.to)));
 	}
 
 	// Sets a control as one step of a motion, and returns the value it took. LMMS takes an undo checkpoint
@@ -209,32 +216,36 @@ private:
 		return control->value<float>();
 	}
 
+	// Makes one step of a sweep. False when the sweep is over.
+	bool advance(jo_id_t id, Sweep& sweep)
+	{
+		auto* control = dynamic_cast<AutomatableModel*>(Engine::projectJournal()->journallingObject(id));
+		// A control that is no longer where this motion put it has been moved by an undo or by another
+		// action: theirs is the last word, and the motion ends.
+		if (!control || control->value<float>() != sweep.last || control->isAutomatedOrControlled()) { return false; }
+		bool over = false;
+		sweep.last = moved(control, valueAt(control, sweep, sweep.clock.elapsed(), over));
+		return !over;
+	}
+
 	void step()
 	{
-		m_surface.changeAsCogent([this] {
-			ProjectJournal* journal = Engine::projectJournal();
-			for (auto sweep = m_sweeps.begin(); sweep != m_sweeps.end();)
-			{
-				auto* control = dynamic_cast<AutomatableModel*>(journal->journallingObject(sweep.key()));
-				// A control that is no longer where this motion put it has been moved by the user, by an undo
-				// or by another action: theirs is the last word, and the motion ends.
-				if (!control || control->value<float>() != sweep->last || control->isAutomatedOrControlled())
-				{
-					sweep = m_sweeps.erase(sweep);
-					continue;
-				}
-				bool over = false;
-				sweep->last = moved(control, valueAt(control, *sweep, sweep->clock.elapsed(), over));
-				if (over) { sweep = m_sweeps.erase(sweep); }
-				else { ++sweep; }
-			}
-		});
+		// A reading the cogent pulled is a render of the song as it is: nothing moves under it.
+		if (m_surface.reading()) { return; }
+		for (auto sweep = m_sweeps.begin(); sweep != m_sweeps.end();)
+		{
+			bool goesOn = false;
+			m_surface.changeAsCogent(static_cast<qint64>(sweep.key()), [&] { goesOn = advance(sweep.key(), *sweep); });
+			if (goesOn) { ++sweep; }
+			else { sweep = m_sweeps.erase(sweep); }
+		}
 		if (m_sweeps.isEmpty()) { m_timer.stop(); }
 	}
 
 	AideSurface& m_surface;
 	QHash<jo_id_t, Sweep> m_sweeps;
-	QHash<QPair<jo_id_t, int>, int> m_presses;
+	QHash<QPair<jo_id_t, int>, quint64> m_presses; //!< The newest press of each key that is held.
+	quint64 m_pressed = 0;
 	QTimer m_timer;
 };
 
@@ -250,8 +261,8 @@ void registerAideMotion(AideSurface& surface)
 		"two passes end where they began and leave the sound as it was. The control must be a number (not a "
 		"switch or a list) that no automation moves. Something must be sounding for the user to hear it: start "
 		"playback with `transport`, or hold notes with `play_notes`. A motion ends early when the user takes the "
-		"control, and when you `set_control` it or `sweep_control` it again. One undo puts the control back "
-		"where it was.",
+		"control, and when you `set_control` it to another value or `sweep_control` it again. It stands still while a "
+		"pull of `audio` renders. One undo puts the control back where it was.",
 		{
 			{"id", QJsonObject{{"type", "integer"}, {"description", "The control's id."}}},
 			{"to", QJsonObject{{"type", "number"}, {"description", "The value to move to, within the control's `min` and `max`."}}},

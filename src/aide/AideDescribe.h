@@ -72,6 +72,8 @@ JournallingObject* objectOf(const QJsonValue& id);
 /*! One control: any value a knob, fader, switch or list in LMMS sets.
  *  `{id, name, value, min, max, step, type}`, with `options` for a list. */
 QJsonObject describeControl(AutomatableModel* model, const QObject* owner = nullptr);
+//! A value as a control takes it: within its range and on its step, as its knob puts it.
+float onGrid(const AutomatableModel* model, float value);
 /*! Every control under `owner`, except those of the clips and effects
  *  under it, which are described with their clip or effect. */
 QJsonArray describeControls(QObject* owner);

@@ -45,6 +45,7 @@
 #include "AutomationEditor.h"
 #include "ClipView.h"
 #include "ConfigManager.h"
+#include "Effect.h"
 #include "Engine.h"
 #include "GuiApplication.h"
 #include "InstrumentTrack.h"
@@ -62,6 +63,7 @@
 #include "ProjectJournal.h"
 #include "Song.h"
 #include "SongEditor.h"
+#include "SubWindow.h"
 #include "TrackView.h"
 
 using namespace lmms;
@@ -112,15 +114,20 @@ private:
 		return answer.value("result").toObject().value("result").toObject();
 	}
 
-	// The knob, fader or button on the screen that sets a control.
+	// The knob, fader or button on the screen that sets a control: the one in the window in front, where
+	// several windows have one.
 	static QWidget* drawn(const Model* model)
 	{
+		const QMdiSubWindow* inFront = getGUI()->mainWindow()->workspace()->activeSubWindow();
+		QWidget* other = nullptr;
 		for (QWidget* each : QApplication::allWidgets())
 		{
 			const auto* view = dynamic_cast<ModelView*>(each);
-			if (view && view->model() == model && each->isVisible()) { return each; }
+			if (!view || view->model() != model || !each->isVisible()) { continue; }
+			if (inFront && inFront->isAncestorOf(each)) { return each; }
+			other = each;
 		}
-		return nullptr;
+		return other;
 	}
 
 	// The marks the cogent has on the screen.
@@ -353,7 +360,8 @@ private slots:
 		// The pointer comes to rest on the track's volume knob.
 		QCursor::setPos(knob->mapToGlobal(knob->rect().center()));
 		const qint64 volume = track->volumeModel()->id();
-		QVERIFY(QTest::qWaitFor([&] { return newestAttention().value("control").toObject().value("id").toInteger() == volume; }, 2000));
+		QVERIFY2(QTest::qWaitFor([&] { return newestAttention().value("control").toObject().value("id").toInteger() == volume; }, 2000),
+			QJsonDocument(view()).toJson().constData());
 		const QJsonObject pointer = view().value("pointer").toObject();
 		QCOMPARE(pointer.value("control").toObject().value("id").toInteger(), volume);
 		QCOMPARE(pointer.value("control").toObject().value("of").toObject().value("name").toString(), "Bass");
@@ -362,6 +370,8 @@ private slots:
 		QVERIFY(!pointer.value("part").toString().isEmpty());
 		// The value is the project's to tell: what is pointed at stays the same thing while it is turned.
 		QVERIFY(!pointer.value("control").toObject().contains("value"));
+		// And a tool tip is only told of a thing nothing else names.
+		QVERIFY(!pointer.contains("tip"));
 		QCOMPARE(newestAttention().value("how").toString(), "pointed_at");
 		QVERIFY(noticed());
 
@@ -379,6 +389,9 @@ private slots:
 		QCOMPARE(newest.value("how").toString(), "clicked");
 		QVERIFY2(newest.value("tool").toString().startsWith("Erase mode"), qPrintable(newest.value("tool").toString()));
 		QCOMPARE(newest.value("window").toString(), "piano_roll");
+		// The pointer rests on what was clicked: it stays clicked.
+		QTest::qWait(900);
+		QCOMPARE(newestAttention().value("how").toString(), "clicked");
 		const QJsonArray tools = view().value("piano_roll").toObject().value("tools").toArray();
 		QVERIFY(tools.contains(newest.value("tool")));
 		// The knob is the one before it, and stands there once.
@@ -520,7 +533,65 @@ private slots:
 		else { QCOMPARE(menu.value("result").toObject().value("result").toObject().value("pointing_at").toObject().value("menu").toObject().value("menu").toString(), "Edit"); }
 		actuate("stop_pointing", {});
 
+		// A mark is hidden while another window lies over what it marks, and is back when that is in front again.
+		front(gui->songEditor());
+		actuate("point_at", {{"id", double(track->panningModel()->id())}, {"seconds", 30}});
+		QTest::qWait(100);
+		QCOMPARE(marks().size(), 1);
+		QWidget* mixerFrame = gui->mixerView()->parentWidget();
+		const QRect lay = mixerFrame->geometry();
+		mixerFrame->setGeometry(gui->songEditor()->parentWidget()->geometry());
+		front(gui->mixerView());
+		QVERIFY(QTest::qWaitFor([&] { return marks().isEmpty(); }, 1000));
+		front(gui->songEditor());
+		QVERIFY(QTest::qWaitFor([&] { return marks().size() == 1; }, 1000));
+		mixerFrame->setGeometry(lay);
+		actuate("stop_pointing", {});
+
+		// An effect's mix is in the rack of its mixer channel: the channel is chosen for it.
+		const int channel = actuate("add_mixer_channel", {{"name", "Echo"}}).value("index").toInt();
+		QVERIFY(channel > 0);
+		const QJsonObject added = actuate("add_effect", {{"effect", "amplifier"}, {"mixer_channel", channel}});
+		auto* effect = dynamic_cast<Effect*>(aide::objectOf(added.value("id")));
+		QVERIFY(effect);
+		FloatModel* mix = nullptr;
+		for (auto* each : effect->findChildren<FloatModel*>(QString(), Qt::FindDirectChildrenOnly))
+		{
+			if (each->displayName() == "Wet/Dry mix") { mix = each; }
+		}
+		QVERIFY(mix);
+		gui->mixerView()->setCurrentMixerChannel(0);
+		gui->mixerView()->parentWidget()->hide();
+		pointed = actuate("point_at", {{"id", double(mix->id())}, {"label", "How much of the effect is heard"}});
+		QCOMPARE(pointed.value("pointing_at").toObject().value("control").toObject().value("id").toInteger(), qint64(mix->id()));
+		QCOMPARE(pointed.value("on_screen").toBool(), true);
+		QCOMPARE(view().value("mixer").toObject().value("channel").toObject().value("index").toInt(), channel);
+		QCOMPARE(windows().first(), "mixer");
+		picture("point-at-effect-mix.png");
+		actuate("stop_pointing", {});
+
+		// A window the user pulled out of LMMS's own is shown and marked where it is.
+		auto* frame = qobject_cast<SubWindow*>(gui->pianoRoll()->parentWidget());
+		QVERIFY(frame);
+		frame->detach();
+		if (frame->isDetached())
+		{
+			gui->pianoRoll()->hide();
+			actuate("show", {{"window", "piano_roll"}});
+			QVERIFY(gui->pianoRoll()->isVisible());
+			QVERIFY(frame->isHidden());
+			pointed = actuate("point_at", {{"window", "piano_roll"}});
+			QCOMPARE(pointed.value("on_screen").toBool(), true);
+			pointed = actuate("point_at", {{"window", "piano_roll"}, {"tool", "erase"}});
+			QCOMPARE(pointed.value("on_screen").toBool(), true);
+			actuate("stop_pointing", {});
+			frame->attach();
+			QVERIFY(!frame->isDetached());
+		}
+
 		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("point_at", {})), "invalid");
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("point_at", {{"window", "piano_roll"}, {"tool", ""}})), "invalid");
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("point_at", {{"window", "piano_roll"}, {"tool", 3}})), "invalid");
 		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("point_at", {{"id", m_track}, {"mixer_channel", 0}})), "invalid");
 		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("point_at", {{"window", "piano_roll"}, {"tool", "teleporter"}})), "invalid");
 		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("point_at", {{"menu", "Kitchen"}})), "invalid");

@@ -134,12 +134,12 @@ void AideSurface::addActuator(const QString& name, const QString& description, c
 	}});
 }
 
-void AideSurface::changeAsCogent(const std::function<void()>& change)
+void AideSurface::changeAsCogent(qint64 object, const std::function<void()>& change)
 {
 	++m_acting;
 	change();
 	--m_acting;
-	emit changed();
+	emit moved(object);
 }
 
 void AideSurface::addSensor(const QString& name, const QString& description, const std::optional<AideSubscribe>& subscribe,

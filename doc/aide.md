@@ -85,7 +85,9 @@ reading is ready. An actuator returns what it did, or a refusal with the protoco
 `AideSurface` adds two rules of LMMS's own to what the SDK does:
 
 - What changes while an actuator runs is the cogent's doing, so it is not reported as the user's action. A
-  motion an actuator started goes on after its answer, and makes each step through `changeAsCogent`.
+  motion an actuator started goes on after its answer, and makes each step through `changeAsCogent`, which
+  names the one object it moves: what the user does to any other meanwhile is still reported as theirs. When the
+  user takes hold of an object, `userEdits` says so before it changes, and a motion on it ends.
 - A reading that takes time is a render, which plays the song where nobody hears it. Until it has answered, an
   actuator is refused as `busy` with `retry_after_ms`, and nothing the render moves is pushed.
 
@@ -192,9 +194,10 @@ Two more members say what the user means by "this knob", "this menu" or "this to
 is the last five things the user `clicked`, `pointed_at` (rested the pointer on for half a second) or `opened`
 (a menu, with its items), the newest first, each once. A thing is described from the widget outwards, as far as
 LMMS knows what it is: the `window` it is in, a `control`, `clip`, `track`, `effect` or `mixer_channel` with its
-id, a `tool` (a button, by its name), a `menu`, the kind of widget as `part`, and its tool tip as `tip`. A
-control is described without its value, so that it stays the same thing while it is turned; the project has the
-value. The chat window is left out of both: the user goes there to write about what they looked at before, so
+id, a `tool` (a button, by its name), a `menu`, the kind of widget as `part`, and its tool tip as `tip` where
+nothing else names it and the tip is not a reading (a fader's tip is its level). A control is described without
+its value, so that it stays the same thing while it is turned; the project has the value. What the user clicked
+and then rests on stays `clicked`. The chat window is left out of both: the user goes there to write about what they looked at before, so
 what they looked at stays first. LMMS asks its own widgets what lies under the pointer; it reads nothing of the
 screen. The pointer counts only while LMMS is the program in front.
 
@@ -243,15 +246,18 @@ model called once per decision, and to keep its slow agent for what to build.
 `sweep_control` moves one control from a value to another over some seconds: `{id, to, from, seconds, passes}`.
 One `act` sets one value, and requests over a relay arrive too unevenly for a glide, so LMMS makes the motion
 itself, a step every 33 ms, and answers at once with how long it will move and where it will rest. Every second
-pass goes back, so two passes leave the sound as it was. A control with a logarithmic scale, as a filter's cutoff
-has, moves along its travel and not its value. The motion is the cogent's doing: none of it is reported as the
-user's action, and it is one step to undo. It ends early when the control is no longer where the motion put it,
-which is what the user's hand on the knob, an undo or a `set_control` does. A switch, a list and a control that
-automation moves are refused.
+pass goes back, so two passes leave the sound as it was. Every value is on the control's own `step`, as
+`set_control` puts it there too. A control whose model has a logarithmic scale moves along its travel and not
+its value; few of LMMS's own have one, and a filter's cutoff does not. The motion is the cogent's doing: none of
+it is reported as the user's action, and it is one step to undo. It ends when the user presses the knob, before
+they have turned it, and when the control is no longer where the motion put it, which is what an undo or a
+`set_control` to another value does. It stands still while a pull of `audio` renders. A switch, a list and a
+control that automation moves are refused.
 
 `play_notes` holds keys on an instrument track, `{track, keys, seconds, velocity}`, as its piano does, and lets
 them go after `seconds`. Nothing is written into the project. With it there is something to hear while a control
-moves and the song does not play.
+moves and the song does not play. A key pressed again while it is held is held for as long as the newest press
+says. A pull of `audio` renders the song where nobody hears it, and cuts the notes held at that moment.
 
 `show` brings something to the front, opening the window and the tab it is on: a `window` by name, a track's
 `id` for its instrument's own window, a clip's for the piano roll or the automation editor, an effect's for its
@@ -261,8 +267,10 @@ selection and nothing in the project.
 `point_at` draws a mark around a thing for some `seconds`: an amber ring that beats, with a `label` of a few
 words beside it. It takes what `show` takes, and a `tool` of a window's toolbar or a `menu` by the names the
 `interface` sensor gives. A track and a clip are marked where they lie in the song and an effect in its rack;
-what is not on the screen is brought there first. The mark is a widget laid over LMMS's window that takes no
-mouse or key, follows what it marks, hides with it, and goes when its time is up. A second mark replaces the
+what is not on the screen is brought there first: its window opened and put in front, its tab chosen, and for an
+effect in the mixer its channel chosen. A window the user pulled out of LMMS's own is raised where it is. The
+mark is a widget laid over LMMS's window that takes no mouse or key, follows what it marks, hides with it and
+while another window lies over it, and goes when its time is up. A second mark replaces the
 first unless it says `with_the_others`; `stop_pointing` takes all away. Where the menus are in the system's menu
 bar, as on macOS, a menu cannot be marked: the actuator is refused as `failed` and says to tell the way in words.
 
@@ -290,7 +298,9 @@ ctest --test-dir build/tests --output-on-failure -R Aide
 the environment, each sensor's parts, 29 actuators and the schema of one), that the user's edits arrive as
 `user_action` events and the cogent's own do not, the outline pushed after a change, what a pull of the project
 returns for each argument, that a control the cogent sweeps glides there and back, is not told as the user's, is
-one step to undo and yields to the user's hand, that held notes are let go, what is refused and as what, a render
+one step to undo and yields to the user's hand at the press, that the user's edit of another control during a
+motion is still told, that values land on the control's step, that held notes are let go and a key pressed again
+is held its full time, what is refused and as what, a render
 of one bar of a mixer channel, which is checked
 to be Ogg audio that is not silent and to leave LMMS as it was, that an action sent during a render is refused as
 `busy`, and a chat message each way.
@@ -303,7 +313,9 @@ within a second, and nothing when nothing changed or when it has unsubscribed. I
 clicks a tool, opens a menu and goes to the chat window, and checks what the view says the user pointed at each
 time. As the cogent it shows a window, a clip, a track and a mixer channel, and points at a control, a tool, a
 track, a clip and a window, checking that a mark lies around each on the screen, that the pointer still reaches
-the knob under a mark, and that a mark goes when its time is up. It then types into the chat window, and checks
+the knob under a mark, that a mark goes when its time is up and hides while another window covers what it
+marks, that an effect's mix in a mixer channel that is not the chosen one is brought to the screen, and that a
+window pulled out of LMMS's own is shown and marked. It then types into the chat window, and checks
 what the window shows of the thread, of the cogent's work and of a question, and that the message carried the
 view as its context. With `AIDE_TEST_PICTURES` naming a directory, it saves pictures of the window with the
 marks on it.

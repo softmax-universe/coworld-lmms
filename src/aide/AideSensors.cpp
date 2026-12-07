@@ -73,7 +73,14 @@ public:
 			m_aide.sensorChanged("project");
 			m_aide.sensorChanged("transport");
 			// What the cogent changed of an object the user has just edited is not the user's doing.
-			lookAgain();
+			for (auto watch = m_watched.begin(); watch != m_watched.end(); ++watch) { lookAgain(watch); }
+		});
+		// A motion changes one object, many times a second. What the user does to the others meanwhile is
+		// still theirs to be told of.
+		connect(&m_surface, &AideSurface::moved, this, [this](qint64 object) {
+			m_aide.sensorChanged("project");
+			const auto watch = m_watched.find(static_cast<jo_id_t>(object));
+			if (watch != m_watched.end()) { lookAgain(watch); }
 		});
 		connect(song, &TrackContainer::trackAdded, this, changed);
 		connect(song, &TrackContainer::trackRemoved, this, changed);
@@ -119,6 +126,8 @@ private:
 		m_aide.sensorChanged("project");
 		if (m_surface.cogentActing() || Engine::getSong()->isLoadingProject()) { return; }
 		const auto id = object->id();
+		// A motion the cogent started on this object ends here: the user has it now.
+		emit m_surface.userEdits(static_cast<qint64>(id));
 		if (m_edited.contains(id)) { return; }
 		Edit edit;
 		edit.kind = object->nodeName();
@@ -137,18 +146,14 @@ private:
 		m_aide.sensorEvent("user_action", event);
 	}
 
-	// Takes every watched object as it is now for what the user was told of it.
-	void lookAgain()
+	// Takes a watched object as it is now for what the user was told of it.
+	void lookAgain(QHash<jo_id_t, Watch>::iterator watch)
 	{
-		ProjectJournal* journal = Engine::projectJournal();
-		for (auto watch = m_watched.begin(); watch != m_watched.end(); ++watch)
-		{
-			JournallingObject* object = journal->journallingObject(watch.key());
-			if (!object) { continue; }
-			auto* control = dynamic_cast<AutomatableModel*>(object);
-			if (watch->control && control) { watch->reported = control->value<float>(); }
-			else if (!watch->control) { watch->described = aide::describeObject(object); }
-		}
+		JournallingObject* object = Engine::projectJournal()->journallingObject(watch.key());
+		if (!object) { return; }
+		auto* control = dynamic_cast<AutomatableModel*>(object);
+		if (watch->control && control) { watch->reported = control->value<float>(); }
+		else if (!watch->control) { watch->described = aide::describeObject(object); }
 	}
 
 	// Four times a second: says what became of each object the user started to edit.

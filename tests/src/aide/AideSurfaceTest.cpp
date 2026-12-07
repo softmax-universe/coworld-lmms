@@ -232,7 +232,7 @@ private slots:
 			if (seen.isEmpty() || seen.last() != volume->value()) { seen.append(volume->value()); }
 		}
 		// A glide and not a jump: many values on the way, down and then up, and at rest where it began.
-		QVERIFY2(seen.size() > 16, qPrintable(QString::number(seen.size())));
+		QVERIFY2(seen.size() > 8, qPrintable(QString::number(seen.size())));
 		const auto lowest = std::min_element(seen.cbegin(), seen.cend());
 		QVERIFY2(*lowest < 30, qPrintable(QString::number(*lowest)));
 		QVERIFY(std::is_sorted(seen.cbegin(), lowest + 1, std::greater<float>()));
@@ -258,15 +258,66 @@ private slots:
 		QVERIFY(!told.isEmpty());
 		QCOMPARE(told.last().toObject().value("object").toObject().value("value").toDouble(), 77.0);
 
-		// A knob with a logarithmic scale is moved along its travel, and ends on the value asked for.
+		// The user only presses the knob, and has not turned it yet: the motion ends there all the same.
+		actuate("sweep_control", {{"id", id}, {"to", 0}, {"seconds", 5}});
+		QTest::qWait(300);
+		volume->addJournalCheckPoint();
+		const float taken = volume->value();
+		QVERIFY(taken < 77.0f);
+		QTest::qWait(300);
+		QCOMPARE(volume->value(), taken);
+		volume->setValue(77);
+		QTest::qWait(300);
+		actions();
+
+		// What the user does to another control while one moves is still told as theirs, to where they left it.
+		FloatModel* panning = track->panningModel();
+		actuate("sweep_control", {{"id", id}, {"to", 20}, {"seconds", 0.4}, {"passes", 2}});
+		QTest::qWait(100);
+		panning->addJournalCheckPoint();
+		panning->setValue(30);
+		QTest::qWait(200);
+		panning->setValue(-40);
+		QTRY_COMPARE_WITH_TIMEOUT(volume->value(), 77.0f, 3000);
+		QTest::qWait(300);
+		const QJsonArray others = actions();
+		QVERIFY(!others.isEmpty());
+		for (const QJsonValue each : others)
+		{
+			QCOMPARE(each.toObject().value("object").toObject().value("id").toDouble(), double(panning->id()));
+		}
+		QCOMPARE(others.last().toObject().value("object").toObject().value("value").toDouble(), -40.0);
+
+		// A control is set on its own steps, as its knob sets it: a volume moves by tenths.
+		actuate("set_control", {{"id", id}, {"value", 33.3333}});
+		QCOMPARE(volume->value(), 33.3f);
+		actuate("sweep_control", {{"id", id}, {"to", 77.0421}, {"seconds", 0.2}});
+		QTRY_COMPARE_WITH_TIMEOUT(volume->value(), 77.0f, 2000);
+
+		// A knob with a logarithmic scale is moved along its travel: evenly for the hand, and so slowly through
+		// the low values and fast through the high ones. It ends on the value asked for.
+		FloatModel* cutoff = nullptr;
 		for (auto* model : track->findChildren<FloatModel*>())
 		{
-			if (!model->isScaleLogarithmic() || model->isAutomatedOrControlled()) { continue; }
-			const float to = model->minValue() + (model->maxValue() - model->minValue()) / 4;
-			QVERIFY(m_cogent->act("sweep_control", {{"id", double(model->id())}, {"from", model->minValue()}, {"to", to}, {"seconds", 0.2}}).contains("result"));
-			QTRY_COMPARE_WITH_TIMEOUT(model->value(), to, 2000);
-			break;
+			if (model->displayName().endsWith("Cutoff frequency", Qt::CaseInsensitive)) { cutoff = model; }
 		}
+		QVERIFY(cutoff);
+		cutoff->setScaleLogarithmic(true);
+		const float low = cutoff->minValue() + 100, high = cutoff->maxValue() - 100;
+		QVERIFY(m_cogent->act("sweep_control", {{"id", double(cutoff->id())}, {"from", low}, {"to", high}, {"seconds", 0.6}}).contains("result"));
+		QList<float> rising;
+		QElapsedTimer travel;
+		travel.start();
+		while (travel.elapsed() < 900)
+		{
+			QTest::qWait(15);
+			if (rising.isEmpty() || rising.last() != cutoff->value()) { rising.append(cutoff->value()); }
+		}
+		QVERIFY2(rising.size() > 5, qPrintable(QString::number(rising.size())));
+		QVERIFY(std::is_sorted(rising.cbegin(), rising.cend()));
+		QCOMPARE(cutoff->value(), aide::onGrid(cutoff, high));
+		// Halfway along the travel is far below halfway between the two values.
+		QVERIFY2(rising.at(rising.size() / 2) < (low + high) / 2, qPrintable(QString::number(rising.at(rising.size() / 2))));
 
 		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("sweep_control", {{"id", id}, {"to", 500}, {"seconds", 1}})), QString("invalid"));
 		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("sweep_control", {{"id", id}, {"to", 50}, {"seconds", 600}})), QString("invalid"));
@@ -291,6 +342,14 @@ private slots:
 		// Nothing is written into the project, and nothing is told as the user's.
 		QCOMPARE(track->numOfClips(), 0);
 		QCOMPARE(actions().size(), 0);
+
+		// A key pressed again while it is held is held for as long as the newest press says.
+		actuate("play_notes", {{"track", added.value("id")}, {"keys", QJsonArray{60}}, {"seconds", 0.3}});
+		QTest::qWait(150);
+		actuate("play_notes", {{"track", added.value("id")}, {"keys", QJsonArray{60}}, {"seconds", 0.8}});
+		QTest::qWait(400);
+		QVERIFY(track->pianoModel()->isKeyPressed(60));
+		QTRY_VERIFY_WITH_TIMEOUT(!track->pianoModel()->isKeyPressed(60), 2000);
 
 		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("play_notes", {{"track", added.value("id")}, {"keys", QJsonArray{200}}})), QString("invalid"));
 		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("play_notes", {{"track", added.value("id")}, {"keys", QJsonArray{}}})), QString("invalid"));

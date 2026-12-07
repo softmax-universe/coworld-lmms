@@ -233,10 +233,13 @@ QJsonObject steady(QJsonObject control)
 	return control;
 }
 
-// Two descriptions of one thing are equal in this: each thing by its id alone.
+// Two descriptions of one thing are equal in this: each thing by its id alone, without what a window or a
+// tool tip says of it at the moment.
 QJsonObject keyOf(QJsonObject seen)
 {
 	seen.remove("how");
+	seen.remove("title");
+	seen.remove("tip");
 	for (const char* each : {"control", "clip", "track", "effect"})
 	{
 		if (seen.contains(each)) { seen.insert(each, seen.value(each).toObject().value("id")); }
@@ -300,7 +303,11 @@ public:
 			m_resting = m_pointer;
 			m_rested = 1;
 		}
-		else if (++m_rested == TicksToRest) { note("pointed_at", m_pointer); }
+		// What the user has just clicked they rest on next: it stays clicked.
+		else if (++m_rested == TicksToRest && (m_recent.isEmpty() || keyOf(m_recent.at(0).toObject()) != keyOf(m_pointer)))
+		{
+			note("pointed_at", m_pointer);
+		}
 	}
 
 	const QJsonObject& pointer() const { return m_pointer; }
@@ -442,7 +449,13 @@ QJsonObject aide::describeWidget(QWidget* widget, const QPoint& where)
 	// The toolbar, the menu bar and the side bar are LMMS's own window's.
 	if (!seen.contains("window")) { seen.insert("window", "main"); }
 	if (!part.isEmpty()) { seen.insert("part", part); }
-	if (!tip.isEmpty() && tip != seen.value("tool").toString()) { seen.insert("tip", tip); }
+	// A tool tip says what a thing is where nothing else does. One with a number in it is a reading, as a
+	// fader's level or the processor's load, and would make the same thing another one each time it changed.
+	static const QRegularExpression digit("\\d");
+	if (!tip.isEmpty() && tip != seen.value("tool").toString() && !seen.contains("control") && !tip.contains(digit))
+	{
+		seen.insert("tip", tip);
+	}
 	return seen;
 }
 
@@ -497,7 +510,7 @@ void registerAideView(AideSurface& surface)
 		"first; the chat window is left out of both, because the user goes there to write about what they looked "
 		"at before. Each says what it is as far as LMMS knows: the `window` it is in, a `control`, `clip`, "
 		"`track`, `effect` or `mixer_channel` with its id, a `tool` (a button, by its name), a `menu`, the kind "
-		"of widget as `part`, and its tool tip as `tip`. \"This clip\", \"what I selected\", \"this knob\", "
+		"of widget as `part`, and a tool tip that names it as `tip`. \"This clip\", \"what I selected\", \"this knob\", "
 		"\"this menu\" or \"this tool\" in the chat means what is here: a selection if the words fit one, else "
 		"the newest of `attention` that the words fit. The same reading comes with each chat message as its "
 		"`context`, as it was when the user sent it. Pushed each time any of it changes, as often as four times "
