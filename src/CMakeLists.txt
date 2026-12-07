@@ -40,6 +40,8 @@ if(LMMS_HAVE_AIDE)
 		aide/AideAudio.cpp
 		aide/AideChatView.cpp
 		aide/AideDescribe.cpp
+		aide/AideMotion.cpp
+		aide/AidePoint.cpp
 		aide/AideSensors.cpp
 		aide/AideSurface.cpp
 		aide/AideView.cpp

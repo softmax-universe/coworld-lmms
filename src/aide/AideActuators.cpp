@@ -709,6 +709,8 @@ void registerAideActuators(AideSurface& surface)
 			Engine::getSong()->loadProject(file);
 			return AideResult(QJsonObject{{"file", Engine::getSong()->projectFileName()}});
 		});
+
+	registerAideMotion(surface);
 }
 
 } // namespace lmms

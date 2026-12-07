@@ -23,7 +23,9 @@
  */
 
 #include <QtTest>
+#include <algorithm>
 #include <cmath>
+#include <functional>
 
 #include "AideDescribe.h"
 #include "AideSurface.h"
@@ -33,6 +35,7 @@
 #include "MidiClip.h"
 #include "Mixer.h"
 #include "NotePlayHandle.h"
+#include "Piano.h"
 #include "ProjectJournal.h"
 #include "Song.h"
 #include "lmmsconfig.h"
@@ -148,8 +151,9 @@ private slots:
 		QVERIFY(m_cogent->registration("sensors", "audio").contains("pull"));
 
 		const QStringList actuators = m_cogent->registered("actuators");
-		QCOMPARE(actuators.size(), 27);
-		for (const char* each : {"set_control", "set_controls", "transport", "add_track", "set_notes", "add_effect", "undo", "open_project"})
+		QCOMPARE(actuators.size(), 29);
+		for (const char* each : {"set_control", "set_controls", "transport", "add_track", "set_notes", "add_effect", "undo", "open_project",
+			"sweep_control", "play_notes"})
 		{
 			QVERIFY2(actuators.contains(each), each);
 		}
@@ -202,6 +206,95 @@ private slots:
 		QCOMPARE(set.value("value").toDouble(), 25.0);
 		QCOMPARE(track->volumeModel()->value(), 25.0f);
 		QCOMPARE(actions().size(), 0);
+	}
+
+	void aControlIsMovedForTheUserToHear()
+	{
+		const QJsonObject added = actuate("add_track", {{"type", "instrument"}, {"name", "Glide"}, {"instrument", "tripleoscillator"}});
+		auto* track = dynamic_cast<InstrumentTrack*>(aide::objectOf(added.value("id")));
+		QVERIFY(track);
+		FloatModel* volume = track->volumeModel();
+		const double id = double(volume->id());
+		QCOMPARE(actions().size(), 0);
+
+		// Down to 20 and back to 100, half a second each way.
+		const QJsonObject moving = actuate("sweep_control", {{"id", id}, {"to", 20}, {"seconds", 0.5}, {"passes", 2}});
+		QCOMPARE(moving.value("from").toDouble(), 100.0);
+		QCOMPARE(moving.value("rests_at").toDouble(), 100.0);
+		QCOMPARE(moving.value("moves_for_ms").toInt(), 1000);
+		QCOMPARE(moving.value("control").toObject().value("of").toObject().value("name").toString(), QString("Glide"));
+		QList<float> seen;
+		QElapsedTimer clock;
+		clock.start();
+		while (clock.elapsed() < 1300)
+		{
+			QTest::qWait(15);
+			if (seen.isEmpty() || seen.last() != volume->value()) { seen.append(volume->value()); }
+		}
+		// A glide and not a jump: many values on the way, down and then up, and at rest where it began.
+		QVERIFY2(seen.size() > 16, qPrintable(QString::number(seen.size())));
+		const auto lowest = std::min_element(seen.cbegin(), seen.cend());
+		QVERIFY2(*lowest < 30, qPrintable(QString::number(*lowest)));
+		QVERIFY(std::is_sorted(seen.cbegin(), lowest + 1, std::greater<float>()));
+		QVERIFY(std::is_sorted(lowest, seen.cend()));
+		QCOMPARE(volume->value(), 100.0f);
+		// It is the cogent's doing, and none of it is told as the user's.
+		QCOMPARE(actions().size(), 0);
+		// One undo puts the control where it was before the motion, wherever the motion left it.
+		actuate("sweep_control", {{"id", id}, {"to", 40}, {"seconds", 0.2}});
+		QTRY_COMPARE_WITH_TIMEOUT(volume->value(), 40.0f, 2000);
+		actuate("undo", {});
+		QCOMPARE(volume->value(), 100.0f);
+
+		// The user takes the knob while it moves: theirs is the last word.
+		actuate("sweep_control", {{"id", id}, {"to", 0}, {"seconds", 5}});
+		QTest::qWait(300);
+		QVERIFY(volume->value() < 100.0f);
+		volume->addJournalCheckPoint();
+		volume->setValue(77);
+		QTest::qWait(300);
+		QCOMPARE(volume->value(), 77.0f);
+		const QJsonArray told = actions();
+		QVERIFY(!told.isEmpty());
+		QCOMPARE(told.last().toObject().value("object").toObject().value("value").toDouble(), 77.0);
+
+		// A knob with a logarithmic scale is moved along its travel, and ends on the value asked for.
+		for (auto* model : track->findChildren<FloatModel*>())
+		{
+			if (!model->isScaleLogarithmic() || model->isAutomatedOrControlled()) { continue; }
+			const float to = model->minValue() + (model->maxValue() - model->minValue()) / 4;
+			QVERIFY(m_cogent->act("sweep_control", {{"id", double(model->id())}, {"from", model->minValue()}, {"to", to}, {"seconds", 0.2}}).contains("result"));
+			QTRY_COMPARE_WITH_TIMEOUT(model->value(), to, 2000);
+			break;
+		}
+
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("sweep_control", {{"id", id}, {"to", 500}, {"seconds", 1}})), QString("invalid"));
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("sweep_control", {{"id", id}, {"to", 50}, {"seconds", 600}})), QString("invalid"));
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("sweep_control", {{"id", id}, {"seconds", 1}})), QString("invalid"));
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("sweep_control", {{"id", double(track->findChild<BoolModel*>()->id())}, {"to", 1}, {"seconds", 1}})), QString("invalid"));
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("sweep_control", {{"id", 1}, {"to", 1}, {"seconds", 1}})), QString("invalid"));
+		QCOMPARE(volume->value(), 77.0f);
+		actions();
+	}
+
+	void notesAreHeldForTheUserToHear()
+	{
+		const QJsonObject added = actuate("add_track", {{"type", "instrument"}, {"name", "Chord"}, {"instrument", "tripleoscillator"}});
+		auto* track = dynamic_cast<InstrumentTrack*>(aide::objectOf(added.value("id")));
+		QVERIFY(track);
+		const QJsonObject held = actuate("play_notes", {{"track", added.value("id")}, {"keys", QJsonArray{60, 64, 67}}, {"seconds", 0.3}});
+		QCOMPARE(held.value("keys").toArray().size(), 3);
+		QCOMPARE(held.value("velocity").toInt(), 100);
+		for (int key : {60, 64, 67}) { QVERIFY(track->pianoModel()->isKeyPressed(key)); }
+		QVERIFY(!track->pianoModel()->isKeyPressed(62));
+		QTRY_VERIFY_WITH_TIMEOUT(!track->pianoModel()->isKeyPressed(60) && !track->pianoModel()->isKeyPressed(67), 2000);
+		// Nothing is written into the project, and nothing is told as the user's.
+		QCOMPARE(track->numOfClips(), 0);
+		QCOMPARE(actions().size(), 0);
+
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("play_notes", {{"track", added.value("id")}, {"keys", QJsonArray{200}}})), QString("invalid"));
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("play_notes", {{"track", added.value("id")}, {"keys", QJsonArray{}}})), QString("invalid"));
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("play_notes", {{"track", 1}, {"keys", QJsonArray{60}}})), QString("invalid"));
 	}
 
 	void notesTheUserWritesAreReportedWithTheClip()

@@ -136,6 +136,8 @@ public:
 
 	//! The thread as the cogent has it.
 	const QJsonArray& messages() const { return m_messages; }
+	//! What the user had in front of them at each message they sent, as the app said it.
+	const QList<QJsonObject>& contexts() const { return m_contexts; }
 	//! The cogent says something in the chat; with `asks`, a question.
 	void say(const QString& text, bool asks = false)
 	{
@@ -202,6 +204,7 @@ private:
 			const QJsonObject message{{"seq", m_messages.size() + 1}, {"role", "user"}, {"text", params.value("text")},
 				{"at", "2026-12-04T19:02:11Z"}};
 			m_messages.append(message);
+			m_contexts.append(params.value("context").toObject());
 			send({{"jsonrpc", "2.0"}, {"id", frame.value("id")}, {"result", QJsonObject{{"thread", Thread}, {"seq", message.value("seq")}}}});
 			notify("chat.message", {{"thread", Thread}, {"message", message}});
 			return;
@@ -223,6 +226,7 @@ private:
 	QHash<QString, QJsonObject> m_answers;
 	QHash<QString, QList<QJsonObject>> m_senses;
 	QJsonArray m_messages;
+	QList<QJsonObject> m_contexts;
 };
 
 } // namespace lmms

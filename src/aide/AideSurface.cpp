@@ -49,13 +49,15 @@ const char* const Guide = R"(This app is LMMS, a digital audio workstation (DAW)
 
 Everything LMMS has for you is in this registration: sensors you subscribe to or pull, and actuators you act with. Each has a description, and its arguments give ranges and steps.
 
-Sensors you subscribe to. `project` is the outline of the project: the tempo, the song's own controls, and every track and mixer channel with its name and `id`. It comes again after any change, by the user or by you, so it also says that what you pulled earlier may be old. `user_action` is what the user just did, as edits (not keys or clicks); each event counts. `transport` is playback. `view` is what the user has in front of them: the open windows, and the clips and notes they have selected. "This clip" or "what I selected" in the chat means what is there. `library` is the instruments, effects, samples and presets installed. `levels` is the mixer's peak levels while the project plays. Each sensor names the fastest it pushes, four times a second for most. Subscribe at the interval you can use: the play position and the levels move all the time while the project plays, and are worth a slower one.
+Sensors you subscribe to. `project` is the outline of the project: the tempo, the song's own controls, and every track and mixer channel with its name and `id`. It comes again after any change, by the user or by you, so it also says that what you pulled earlier may be old. `user_action` is what the user just did, as edits (not keys or clicks); each event counts. `transport` is playback. `view` is what the user has in front of them: the open windows, the clips and notes they have selected, the tools they have in hand, and what they point at. "This clip", "what I selected" or "this knob" in the chat means what is there. `library` is the instruments, effects, samples and presets installed. `levels` is the mixer's peak levels while the project plays. Each sensor names the fastest it pushes, four times a second for most. Subscribe at the interval you can use: the play position and the levels move all the time while the project plays, and are worth a slower one.
 
 Sensors you pull. `project` with `{"track": ID}`, `{"clip": ID}` or `{"mixer_channel": INDEX}` is that one thing in full: its controls with their `id`, `value`, `min`, `max` and `step`, its effects, its clips and their notes. Add `{"bars": [FIRST, LAST]}` for only the clips and notes in those bars, and `"detail"` to leave parts out. Pull a track before you set its controls or write its notes. With no arguments it is the whole project, which a large project does not fit in one frame: the pull is then refused as `too_large`, and you ask for a part. `audio` is how you hear: `{"mixer_channel": INDEX, "bars": [FIRST, LAST]}` renders those bars of the song as that channel puts them out (0 is the master, which is everything) and answers with the clip as base64 Ogg, and with its peak and RMS levels, which say at once whether it is silent or clipping. One pull returns at most 60 seconds, so ask for a few bars. LMMS must not be playing while it renders, and until the render has answered an action is refused as `busy`: send it again then. A pull changes nothing.
 
 Everything is addressed by the `id` the `project` sensor gives it. Ids last until the project is closed. Time is in ticks: 48 to a quarter note, 12 to a sixteenth, 192 to a 4/4 bar. Bars are counted from 1, as LMMS shows them: bar 1 starts at tick 0. Keys are MIDI numbers, 60 is middle C.
 
 Most decisions here are one number on a fixed grid: a control between its `min` and `max` in steps of `step`, a note's velocity, which of sixteen steps of a bar are on. Make those with a small fast model called once per decision, given the control's range and step and what the user asked for, answering with one value. Keep the slow agent for what to build and why. Everything the user does can be undone by them, and so can everything you do: LMMS takes an undo checkpoint for each action.
+
+When the user asks what something is, where it is or what it does, teach in the app and not only in words. `view` says what they mean by "this": `pointer` is what lies under the mouse now, and `attention` is the last few things they clicked, rested the pointer on or opened, the newest first. Each chat message carries the same reading as its `context`, as it was when they sent it. `interface`, which you pull, names every tool and menu. `show` puts a window, a clip's editor, a track's instrument or a control's knob in front of them. `point_at` draws a ring around a control, a track, a clip, an effect, a mixer channel, a window or a tool, with a few words beside it. `sweep_control` moves a control from one value to another over some seconds while they listen, and `play_notes` holds notes on an instrument so that there is something to hear. To show what a filter's cutoff does: point at the knob, hold a chord, and sweep the cutoff there and back. Say in the chat what they are about to hear before you move anything, and leave the sound as you found it unless they asked for a change.
 
 The user reads your chat messages in LMMS's chat panel as plain text. Say what you changed in a sentence; do not paste JSON at them.)";
 
@@ -126,9 +128,18 @@ void AideSurface::addActuator(const QString& name, const QString& description, c
 			result = aideFailed(QString("LMMS could not do that: %1").arg(QString::fromLocal8Bit(error.what())));
 		}
 		--m_acting;
+		emit changed();
 		emit acted(name, args, result);
 		return result;
 	}});
+}
+
+void AideSurface::changeAsCogent(const std::function<void()>& change)
+{
+	++m_acting;
+	change();
+	--m_acting;
+	emit changed();
 }
 
 void AideSurface::addSensor(const QString& name, const QString& description, const std::optional<AideSubscribe>& subscribe,

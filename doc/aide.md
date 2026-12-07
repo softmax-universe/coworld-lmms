@@ -2,7 +2,8 @@
 
 This fork of [LMMS](https://lmms.io) connects to the user's Softmax cogent, so the two make music together in
 one project. The cogent sees the whole project and what the user does in it, can hear any part of it, and can
-change anything a person at the mouse could. The user writes to the cogent in a chat window inside LMMS (View > Cogent, or Ctrl+8).
+change anything a person at the mouse could. It can also teach: it knows what the user points at, puts things in
+front of them, marks them on the screen, and moves a control while they listen. The user writes to the cogent in a chat window inside LMMS (View > Cogent, or Ctrl+8).
 
 A cogent cannot connect to a desktop program itself, so LMMS connects to the cogent's workspace through the
 AIDE relay, with the Qt client of the [AIDE SDK](https://github.com/softmax-universe/aide-sdk) in
@@ -56,8 +57,10 @@ behind it, or the SDK's test peer, which is both in one process and which the te
 | `src/aide/AideSurface.{h,cpp}` | Who LMMS says it is, the guide, and two rules every sensor and actuator here follows. It holds the SDK's `Aide`, and knows nothing about music. |
 | `src/aide/AideSensors.cpp` | Registers the sensors, and turns undo checkpoints into the user's actions. |
 | `src/aide/AideAudio.cpp` | The `audio` sensor: renders some bars of one mixer channel when the cogent pulls it. |
-| `src/aide/AideView.cpp` | The `view` sensor: the open windows and what is selected in them. |
+| `src/aide/AideView.cpp` | The `view` sensor: the open windows, what is selected in them, and what the user points at. |
 | `src/aide/AideActuators.cpp` | Registers the actuators. |
+| `src/aide/AideMotion.cpp` | What the cogent does over time: `sweep_control` and `play_notes`. |
+| `src/aide/AidePoint.cpp` | What the cogent shows the user: `show`, `point_at` and the mark it draws, and the `interface` sensor. |
 | `src/aide/AideDescribe.{h,cpp}` | The project as JSON. |
 | `src/aide/AideChatView.{h,cpp}` | The chat window. It draws the chat the SDK keeps. |
 
@@ -81,7 +84,8 @@ reading is ready. An actuator returns what it did, or a refusal with the protoco
 
 `AideSurface` adds two rules of LMMS's own to what the SDK does:
 
-- What changes while an actuator runs is the cogent's doing, so it is not reported as the user's action.
+- What changes while an actuator runs is the cogent's doing, so it is not reported as the user's action. A
+  motion an actuator started goes on after its answer, and makes each step through `changeAsCogent`.
 - A reading that takes time is a render, which plays the song where nobody hears it. Until it has answered, an
   actuator is refused as `busy` with `retry_after_ms`, and nothing the render moves is pushed.
 
@@ -120,7 +124,8 @@ sensors and actuators together.
 | `user_action` | events, 250 ms | | The user's edits as `{change, object, before}`. An object the user is still changing, such as a knob they hold or a clip they drag, is told again each time it has changed. |
 | `levels` | state, 250 ms | | Peak level of each mixer channel. It changes only while the project plays. |
 | `library` | state, 1000 ms | | Instrument and effect plugins, and the samples and presets that came with LMMS. It does not change while LMMS runs. |
-| `view` | state, 250 ms | | What the user has in front of them: the open windows with the front one first, and what each open editor shows. |
+| `view` | state, 250 ms | | What the user has in front of them: the open windows with the front one first, what each open editor shows and which tools are in hand, what lies under the pointer, and the last things the user clicked, pointed at or opened. |
+| `interface` | | yes | The tools of each window's toolbar by the names on them, and LMMS's menus with their items and keys. Argument `window` for one window's tools. |
 | `audio` | | yes | Some bars of one mixer channel, or of the master, rendered off-line: Ogg Vorbis (or WAV) as base64, with the peak and RMS level of each side. Arguments `mixer_channel`, `bars`, `format`, `bitrate`. At most 60 seconds and 700,000 bytes. |
 
 The interval is the fastest a sensor is pushed. A cogent that wants one slower says so when it subscribes, and
@@ -165,6 +170,37 @@ first 50 and counts all of it. LMMS has no signal for a selection, so `AideView.
 that the view may have changed, and the SDK pushes it only when it differs. LMMS without its window registers no
 `view` sensor.
 
+The song editor, the piano roll and the automation editor each list their `tools`: of each set of buttons of
+which one is chosen, as draw, erase and select are, the chosen one, by the name on it.
+
+Two more members say what the user means by "this knob", "this menu" or "this tool":
+
+```json
+{
+  "pointer": {"window": "song_editor", "track": {"id": 8402414, "name": "Bass"}, "part": "VolumeKnob",
+              "control": {"id": 8402420, "kind": "control", "name": "Bass>Volume", "type": "float", "min": 0,
+                          "max": 200, "step": 0.1, "of": {"id": 8402414, "kind": "track", "name": "Bass"}}},
+  "attention": [
+    {"how": "opened", "window": "main", "menu": {"menu": "Edit", "items": ["Undo", "Redo", "Settings"]}},
+    {"how": "clicked", "window": "piano_roll", "title": "Piano-Roll - Bass", "tool": "Erase mode (Shift+E)", "part": "..."},
+    {"how": "pointed_at", "window": "song_editor", "track": {"id": 8402414, "name": "Bass"}, "control": {"id": 8402420}}
+  ]
+}
+```
+
+`pointer` is what lies under the mouse pointer now, and is left out when that is nothing of LMMS's. `attention`
+is the last five things the user `clicked`, `pointed_at` (rested the pointer on for half a second) or `opened`
+(a menu, with its items), the newest first, each once. A thing is described from the widget outwards, as far as
+LMMS knows what it is: the `window` it is in, a `control`, `clip`, `track`, `effect` or `mixer_channel` with its
+id, a `tool` (a button, by its name), a `menu`, the kind of widget as `part`, and its tool tip as `tip`. A
+control is described without its value, so that it stays the same thing while it is turned; the project has the
+value. The chat window is left out of both: the user goes there to write about what they looked at before, so
+what they looked at stays first. LMMS asks its own widgets what lies under the pointer; it reads nothing of the
+screen. The pointer counts only while LMMS is the program in front.
+
+The same reading is sent with every chat message as `chat.send`'s `context`, as it was when the user pressed
+Return.
+
 The `audio` sensor plays the bars the way the project export does, into a file encoder in place of the audio
 device, so the user hears nothing, and keeps what one mixer channel carried after its effects and fader. While
 a render runs LMMS takes no action from the cogent and pushes nothing the render moved, and afterwards the
@@ -181,6 +217,8 @@ base64 makes four bytes of three.
 | Clips and notes | `add_clip`, `remove_clip`, `set_clip`, `set_notes`, `set_steps`, `set_automation` |
 | Mixer and effects | `add_mixer_channel`, `remove_mixer_channel`, `rename_mixer_channel`, `set_send`, `add_effect`, `remove_effect`, `move_effect` |
 | Project | `undo`, `redo`, `save_project`, `new_project`, `open_project` |
+| For the user to hear | `sweep_control`, `play_notes` |
+| For the user to see | `show`, `point_at`, `stop_pointing` (only with LMMS's window) |
 
 Each is registered with a description and a JSON Schema of its arguments: `required` says which must be given,
 and a numeric one has `minimum`, `maximum` and `multipleOf` where it has them. An actuator answers with what it
@@ -199,6 +237,34 @@ changes belong together.
 Most of what a cogent decides here is one number on a fixed grid: a control between its `min` and `max` in steps
 of `step`, a velocity, which of sixteen steps are on. The guide tells the cogent to make those with a small fast
 model called once per decision, and to keep its slow agent for what to build.
+
+### Teaching
+
+`sweep_control` moves one control from a value to another over some seconds: `{id, to, from, seconds, passes}`.
+One `act` sets one value, and requests over a relay arrive too unevenly for a glide, so LMMS makes the motion
+itself, a step every 33 ms, and answers at once with how long it will move and where it will rest. Every second
+pass goes back, so two passes leave the sound as it was. A control with a logarithmic scale, as a filter's cutoff
+has, moves along its travel and not its value. The motion is the cogent's doing: none of it is reported as the
+user's action, and it is one step to undo. It ends early when the control is no longer where the motion put it,
+which is what the user's hand on the knob, an undo or a `set_control` does. A switch, a list and a control that
+automation moves are refused.
+
+`play_notes` holds keys on an instrument track, `{track, keys, seconds, velocity}`, as its piano does, and lets
+them go after `seconds`. Nothing is written into the project. With it there is something to hear while a control
+moves and the song does not play.
+
+`show` brings something to the front, opening the window and the tab it is on: a `window` by name, a track's
+`id` for its instrument's own window, a clip's for the piano roll or the automation editor, an effect's for its
+controls, a control's for its knob, a `mixer_channel` for the mixer with that channel chosen. It changes no
+selection and nothing in the project.
+
+`point_at` draws a mark around a thing for some `seconds`: an amber ring that beats, with a `label` of a few
+words beside it. It takes what `show` takes, and a `tool` of a window's toolbar or a `menu` by the names the
+`interface` sensor gives. A track and a clip are marked where they lie in the song and an effect in its rack;
+what is not on the screen is brought there first. The mark is a widget laid over LMMS's window that takes no
+mouse or key, follows what it marks, hides with it, and goes when its time is up. A second mark replaces the
+first unless it says `with_the_others`; `stop_pointing` takes all away. Where the menus are in the system's menu
+bar, as on macOS, a menu cannot be marked: the actuator is refused as `failed` and says to tell the way in words.
 
 ### Chat
 
@@ -221,9 +287,11 @@ ctest --test-dir build/tests --output-on-failure -R Aide
 ```
 
 `AideSurfaceTest` has the engine without a window. It checks the `hello` LMMS sends (who it is, the coworld from
-the environment, each sensor's parts, 27 actuators and the schema of one), that the user's edits arrive as
+the environment, each sensor's parts, 29 actuators and the schema of one), that the user's edits arrive as
 `user_action` events and the cogent's own do not, the outline pushed after a change, what a pull of the project
-returns for each argument, what is refused and as what, a render of one bar of a mixer channel, which is checked
+returns for each argument, that a control the cogent sweeps glides there and back, is not told as the user's, is
+one step to undo and yields to the user's hand, that held notes are let go, what is refused and as what, a render
+of one bar of a mixer channel, which is checked
 to be Ogg audio that is not silent and to leave LMMS as it was, that an action sent during a render is refused as
 `busy`, and a chat message each way.
 
@@ -231,14 +299,21 @@ to be Ogg audio that is not silent and to leave LMMS as it was, that an action s
 The window makes its surface as it does for a user. The test plays the user through the window's own classes: it
 brings windows to the front and closes them, opens a clip in the piano roll, selects a note and a clip, chooses
 a mixer channel and opens an instrument's window, and checks that the cogent is pushed the view as it now is
-within a second, and nothing when nothing changed or when it has unsubscribed. It then types into the chat
-window, and checks what the window shows of the thread, of the cogent's work and of a question.
+within a second, and nothing when nothing changed or when it has unsubscribed. It rests the pointer on a knob,
+clicks a tool, opens a menu and goes to the chat window, and checks what the view says the user pointed at each
+time. As the cogent it shows a window, a clip, a track and a mixer channel, and points at a control, a tool, a
+track, a clip and a window, checking that a mark lies around each on the screen, that the pointer still reaches
+the knob under a mark, and that a mark goes when its time is up. It then types into the chat window, and checks
+what the window shows of the thread, of the cogent's work and of a question, and that the message carried the
+view as its context. With `AIDE_TEST_PICTURES` naming a directory, it saves pictures of the window with the
+marks on it.
 
 `tests/aide/scripted-cogent.mjs` starts a real LMMS against the SDK's test peer
 (`src/3rdparty/aide-sdk/tests/system/cogent-peer.mjs`, the relay and a cogent in one), and plays the cogent. It
 checks the credential frame and the `hello`, subscribes to every sensor that can be, and builds a short piece
 through the actuators, checking each answer, the outline LMMS pushes afterwards and what pulls of the project
-return. It pulls a bar of audio, and calls every actuator LMMS registers: it fails if one is left out. It needs
+return. It shows and marks a control and a tool, holds notes and sweeps a control. It pulls a bar of audio, and
+calls every actuator LMMS registers: it fails if one is left out. It needs
 Node 24, runs for about ten seconds with a three-minute limit, fetches nothing and touches nothing of the
 user's.
 
@@ -306,9 +381,10 @@ set.
 
 ## Not built
 
-- Showing the user something: no actuator opens a clip in the piano roll, brings a window to the front or
-  selects for them. The `view` sensor only reads.
-- The tool in hand, the zoom, and the keys in view in the piano roll.
+- Selecting for the user, and choosing a tool for them: `show` and `point_at` change nothing they hold.
+- Marking a menu where the menu bar is the system's, and marking an item inside an open menu.
+- The key and the bar under the pointer in the piano roll, its zoom, and the keys in view.
+- A motion along more than two values, or of several controls as one.
 - Sub-plugin effects (LADSPA, LV2, VST), which need a key naming the plugin inside its host.
 - The controllers rack (LFO and peak controllers) and the piano roll's detuning curves.
 - Exporting the project to audio.

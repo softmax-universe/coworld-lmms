@@ -69,7 +69,7 @@ public:
 			m_aide.sensorChanged("project");
 		});
 		// Not every actuator leaves a checkpoint: the mixer and the transport have none.
-		connect(&m_surface, &AideSurface::acted, this, [this] {
+		connect(&m_surface, &AideSurface::changed, this, [this] {
 			m_aide.sensorChanged("project");
 			m_aide.sensorChanged("transport");
 			// What the cogent changed of an object the user has just edited is not the user's doing.

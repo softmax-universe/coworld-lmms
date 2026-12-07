@@ -5,7 +5,7 @@
  *
  *   node scripted-cogent.mjs /path/to/lmms [/path/to/AideLiveSession]
  *
- * Done means: LMMS sent its credential and its `hello` (who it is, its guide, seven sensors and every actuator
+ * Done means: LMMS sent its credential and its `hello` (who it is, its guide, eight sensors and every actuator
  * with the schema of its arguments) and read the chat's history; each sensor that can be subscribed to was, and
  * pushed; the script built a short piece through the actuators (an instrument track with notes, a mixer channel
  * with an effect, a drum pattern, tempo, playback, undo, save and open), using every actuator LMMS registered,
@@ -150,16 +150,16 @@ try {
 
   // What it registers: which sensors are pushed and how often at most, which are pulled and with what.
   const offered = Object.fromEntries(hello.sensors.map(each => [each.name, each]))
-  assert.deepEqual(Object.keys(offered), ['project', 'transport', 'user_action', 'levels', 'library', 'audio', 'view'])
+  assert.deepEqual(Object.keys(offered), ['project', 'transport', 'user_action', 'levels', 'library', 'audio', 'view', 'interface'])
   const state = min_interval_ms => ({ reports: 'state', min_interval_ms })
   assert.deepEqual(hello.sensors.map(each => each.subscribe),
-    [state(250), state(250), { reports: 'events', min_interval_ms: 250 }, state(250), state(1000), undefined, state(250)])
-  assert.deepEqual(hello.sensors.filter(each => each.pull).map(each => each.name), ['project', 'audio'])
+    [state(250), state(250), { reports: 'events', min_interval_ms: 250 }, state(250), state(1000), undefined, state(250), undefined])
+  assert.deepEqual(hello.sensors.filter(each => each.pull).map(each => each.name), ['project', 'audio', 'interface'])
   assert.deepEqual(Object.keys(offered.project.pull.args.properties).sort(), ['bars', 'clip', 'detail', 'mixer_channel', 'track'])
   assert.deepEqual(Object.keys(offered.audio.pull.args.properties).sort(), ['bars', 'bitrate', 'format', 'mixer_channel'])
   assert.equal(offered.project.pull.args.required, undefined, 'every argument of a pull may be left out')
   const actuators = hello.actuators.map(each => each.name)
-  assert.equal(actuators.length, 27)
+  assert.equal(actuators.length, 32)
   for (const each of [...hello.sensors, ...hello.actuators]) assert.match(each.description, /\S/, `${each.name} has no description`)
   for (const each of hello.actuators.filter(each => each.args)) assert.equal(each.args.type, 'object', `the arguments of ${each.name}`)
   assert.deepEqual(hello.actuators.find(each => each.name === 'add_track').args.required, ['type'])
@@ -213,6 +213,25 @@ try {
   // A control is one number on a grid: set it, and be refused outside its range.
   const volume = control(lead, 'Volume')
   assert.deepEqual([volume.min, volume.max, volume.value], [0, 200, 100])
+
+  // A cogent that teaches. It puts a thing in front of the user and marks it, by the names LMMS gives its tools.
+  assert.equal((await actuate('show', { id: lead.id })).showing.window, 'instrument')
+  await pushed('the instrument\'s window in front', 'view', value => value.windows[0].window === 'instrument')
+  const marked = await actuate('point_at', { id: volume.id, label: 'Volume: how loud this track is', seconds: 5 })
+  assert.deepEqual([marked.pointing_at.control.id, marked.on_screen, marked.seconds], [volume.id, true, 5])
+  const tools = await pull('interface', { window: 'song_editor' })
+  assert(tools.tools.some(each => /^Draw mode/.test(each.tool) && each.chosen), JSON.stringify(tools))
+  const tool = await actuate('point_at', { window: 'song_editor', tool: 'draw', with_the_others: true })
+  assert.match(tool.pointing_at.tool, /^Draw mode/)
+  assert.equal((await actuate('stop_pointing')).removed, 2)
+  assert.match(await refused('point_at', { window: 'song_editor', tool: 'teleporter' }, 'invalid'), /interface/)
+  // And lets them hear what a control does: notes held, and the control moved there and back while they sound.
+  assert.deepEqual((await actuate('play_notes', { track: lead.id, keys: [60, 67], seconds: 0.5 })).keys, [60, 67])
+  const glide = await actuate('sweep_control', { id: volume.id, to: 40, seconds: 0.2, passes: 2 })
+  assert.deepEqual([glide.from, glide.to, glide.rests_at, glide.moves_for_ms], [100, 40, 100, 400])
+  await new Promise(resolve => setTimeout(resolve, 800))
+  assert.equal(control(await pull('project', { track: lead.id }), 'Volume').value, 100, 'two passes end where they began')
+  assert.match(await refused('sweep_control', { id: volume.id, to: 900, seconds: 1 }, 'invalid'), /between/)
   assert.equal((await actuate('set_control', { id: volume.id, value: 80 })).value, 80)
   assert.match(await refused('set_control', { id: volume.id, value: 500 }, 'invalid'), /from 0 to 200/)
   await actuate('undo')

@@ -33,6 +33,7 @@
 #include <QTextBrowser>
 #include <QVBoxLayout>
 
+#include "AideDescribe.h"
 #include "AideSurface.h"
 #include "GuiApplication.h"
 #include "MainWindow.h"
@@ -147,7 +148,8 @@ void AideChatView::send()
 	const QString text = m_input->text().trimmed();
 	if (text.isEmpty()) { return; }
 	m_input->clear();
-	m_aide->chat()->send(text);
+	// With what the user has in front of them as they send it: "this knob" means what is there now.
+	m_aide->chat()->send(text, aide::describeView());
 }
 
 void AideChatView::followLink(const QUrl& link)
