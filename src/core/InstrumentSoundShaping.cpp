@@ -49,7 +49,7 @@ InstrumentSoundShaping::InstrumentSoundShaping(
 	m_volumeParameters(1., this),
 	m_cutoffParameters(0., this),
 	m_resonanceParameters(0., this),
-	m_filterEnabledModel( false, this ),
+	m_filterEnabledModel( false, this, tr( "Filter enabled" ) ),
 	m_filterModel( this, tr( "Filter type" ) ),
 	m_filterCutModel( 14000.0, 1.0, 14000.0, 1.0, this, tr( "Cutoff frequency" ) ),
 	m_filterResModel(0.5f, BasicFilters<>::minQ(), 10.f, 0.01f, this, tr("Q/Resonance"))

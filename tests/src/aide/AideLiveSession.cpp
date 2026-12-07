@@ -30,13 +30,27 @@
 //   {"project": true}                    print the whole project, as a pull of it answers
 //   {"quit": true}
 //
+// With `--window` it is LMMS with its whole window, drawn on no screen, and
+// the script has a mouse as well. A chat message then carries what the user
+// has in front of them, as the chat window sends it.
+//
+//   {"point": {"id": 12}}                the pointer comes to rest on a control's knob, a track or a clip
+//   {"point": {"window": "piano_roll", "tool": "Erase"}}    or on a tool of a window's toolbar
+//   {"click": {...}}                     the same, and a click there
+//   {"front": "mixer"}                   the user brings a window to the front
+//   {"view": true}                       print what the `view` sensor says now
+//   {"picture": "/path/to.png"}          save what LMMS's window shows
+//
 // and prints one JSON object per line: `connection` (the link, with `status`
 // in words), `chat` (each message as it joins the thread), `chat_state`,
 // `acted` (each action of the cogent's, with LMMS's answer), `pulled` (each
 // pull of the cogent's, with LMMS's answer, and the size of audio in place of
-// the audio), `error` and `project`.
+// the audio), `error` and `project`. After each `sweep_control` that LMMS
+// took it prints `swept`: the values the control went through. With a window
+// it prints `pointed` or `clicked` (what LMMS says is there), `view`, and
+// `marks` after each `point_at`: how many marks are on the screen.
 //
-//   AideLiveSession CONFIG_FILE
+//   AideLiveSession CONFIG_FILE [--window]
 //
 // CONFIG_FILE is an LMMS configuration of its own, so the user's is not
 // read or written. Where it connects is the AIDE SDK's to say, from the
@@ -44,21 +58,39 @@
 // SOFTMAX_TOKEN), or, with AIDE_RELAY_URL and AIDE_WORKSPACE_ID, a relay
 // that stands in for Softmax's.
 
-#include <QCoreApplication>
+#include <QApplication>
+#include <QCursor>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMdiArea>
+#include <QMdiSubWindow>
+#include <QMouseEvent>
 #include <QSocketNotifier>
+#include <QTimer>
+#include <QToolButton>
 #include <cstdio>
+#include <memory>
 
 #include "AideDescribe.h"
 #include "AideSurface.h"
 #include "AutomatableModel.h"
+#include "AutomationEditor.h"
+#include "ClipView.h"
 #include "ConfigManager.h"
 #include "Engine.h"
+#include "GuiApplication.h"
+#include "MainWindow.h"
+#include "MixerView.h"
+#include "ModelView.h"
 #include "NotePlayHandle.h"
+#include "PatternEditor.h"
+#include "PianoRoll.h"
 #include "ProjectJournal.h"
 #include "Song.h"
+#include "SongEditor.h"
+#include "TrackView.h"
 
 using namespace lmms;
 
@@ -100,26 +132,134 @@ QJsonObject userSets(const QJsonObject& args)
 	return {{"ok", true}, {"value", control->value<float>()}};
 }
 
+// The values a control goes through while the cogent sweeps it, printed when the motion is over.
+void watchSweep(const QJsonObject& answer)
+{
+	const QJsonValue id = answer.value("control").toObject().value("id");
+	auto values = std::make_shared<QJsonArray>();
+	auto* timer = new QTimer(qApp);
+	QObject::connect(timer, &QTimer::timeout, [id, values] {
+		auto control = dynamic_cast<AutomatableModel*>(aide::objectOf(id));
+		if (control && (values->isEmpty() || values->last().toDouble() != control->value<float>())) { values->append(control->value<float>()); }
+	});
+	timer->start(20);
+	QTimer::singleShot(answer.value("moves_for_ms").toInt() + 300, timer, [id, values, timer] {
+		say({{"swept", QJsonObject{{"id", id}, {"values", *values}}}});
+		timer->deleteLater();
+	});
+}
+
+QWidget* windowNamed(const QString& name)
+{
+	gui::GuiApplication* gui = gui::getGUI();
+	if (name == "song_editor") { return gui->songEditor(); }
+	if (name == "pattern_editor") { return gui->patternEditor(); }
+	if (name == "piano_roll") { return gui->pianoRoll(); }
+	if (name == "automation_editor") { return gui->automationEditor(); }
+	if (name == "mixer") { return gui->mixerView(); }
+	return nullptr;
+}
+
+// What the script's mouse goes to: a tool of a window's toolbar by the start of its name, or the widget on
+// the screen that draws the control, track or clip with an id.
+QWidget* widgetFor(const QJsonObject& args)
+{
+	if (args.contains("tool"))
+	{
+		QWidget* window = windowNamed(args.value("window").toString());
+		if (!window) { return nullptr; }
+		for (QToolButton* each : window->findChildren<QToolButton*>())
+		{
+			if (each->isVisible() && each->defaultAction()
+				&& each->defaultAction()->text().remove('&').startsWith(args.value("tool").toString(), Qt::CaseInsensitive))
+			{
+				return each;
+			}
+		}
+		return nullptr;
+	}
+	JournallingObject* object = aide::objectOf(args.value("id"));
+	if (!object) { return nullptr; }
+	for (QWidget* each : QApplication::allWidgets())
+	{
+		if (!each->isVisible()) { continue; }
+		auto* clip = dynamic_cast<gui::ClipView*>(each);
+		if (clip && clip->getClip() == object) { return each; }
+		// A track's row, where its name is and not where its clips are.
+		auto* row = dynamic_cast<gui::TrackView*>(each);
+		if (row && row->getTrack() == object) { return row->getTrackSettingsWidget(); }
+		auto* view = dynamic_cast<gui::ModelView*>(each);
+		if (view && dynamic_cast<JournallingObject*>(view->model()) == object && !row) { return each; }
+	}
+	return nullptr;
+}
+
+// The user's mouse: it comes to rest on a widget, and may click there.
+QJsonObject userPoints(const QJsonObject& args, bool click)
+{
+	QWidget* widget = widgetFor(args);
+	if (!widget) { return {{"ok", false}, {"error", "Nothing on the screen draws that."}}; }
+	const QPoint where = widget->mapToGlobal(widget->rect().center());
+	QCursor::setPos(where);
+	if (click)
+	{
+		for (const QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease})
+		{
+			QMouseEvent event(type, widget->rect().center(), where, Qt::LeftButton,
+				type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+			QApplication::sendEvent(widget, &event);
+		}
+	}
+	return {{"ok", true}, {"at", aide::describeWidget(widget, where)}};
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
-	QCoreApplication application(argc, argv);
-	if (argc != 2)
+	const bool window = argc == 3 && QByteArray(argv[2]) == "--window";
+	if (argc != 2 && !window)
 	{
-		std::fputs("usage: AideLiveSession CONFIG_FILE\n", stderr);
+		std::fputs("usage: AideLiveSession CONFIG_FILE [--window]\n", stderr);
 		return 2;
 	}
+	// The whole window, on no screen unless the caller names one.
+	if (window && !qEnvironmentVariableIsSet("QT_QPA_PLATFORM")) { qputenv("QT_QPA_PLATFORM", "offscreen"); }
+	const std::unique_ptr<QCoreApplication> application(window ? new QApplication(argc, argv) : new QCoreApplication(argc, argv));
 	ConfigManager::inst()->loadConfigFile(QString::fromLocal8Bit(argv[1]));
 	// As main() does: the cogent may pull a render, which plays notes.
 	NotePlayHandleManager::init();
-	Engine::init(false);
+	std::unique_ptr<AideSurface> own;
+	AideSurface* found = nullptr;
+	if (window)
+	{
+		// The window makes its surface as it does for a user.
+		qunsetenv("LMMS_AIDE");
+		new gui::GuiApplication();
+		found = gui::getGUI()->findChild<AideSurface*>();
+		if (!found)
+		{
+			std::fputs("This build of LMMS has no AIDE surface in its window.\n", stderr);
+			return 2;
+		}
+	}
+	else
+	{
+		Engine::init(false);
+		own = std::make_unique<AideSurface>();
+		registerAideSensors(*own);
+		registerAideActuators(*own);
+		found = own.get();
+	}
+	AideSurface& surface = *found;
 	Engine::getSong()->createNewProject();
 	Engine::projectJournal()->setJournalling(true);
+	if (window)
+	{
+		gui::getGUI()->mainWindow()->resize(1280, 800);
+		gui::getGUI()->mainWindow()->show();
+	}
 
-	AideSurface surface;
-	registerAideSensors(surface);
-	registerAideActuators(surface);
 	using namespace softmax::aide;
 	Aide* aide = surface.aide();
 	QObject::connect(aide, &Aide::connectionChanged, [](const AideConnection& connection) {
@@ -148,6 +288,16 @@ int main(int argc, char** argv)
 	});
 	QObject::connect(&surface, &AideSurface::acted, [](const QString& actuator, const QJsonObject& args, const AideResult& result) {
 		say({{"acted", QJsonObject{{"actuator", actuator}, {"args", args}, {"answer", shown(result)}}}});
+		if (actuator == "sweep_control" && result.ok()) { watchSweep(result.value.toObject()); }
+		if (actuator == "point_at" && result.ok())
+		{
+			// Once the mark has been laid out and drawn.
+			QTimer::singleShot(200, qApp, [] {
+				int marks = 0;
+				for (const QWidget* each : gui::getGUI()->mainWindow()->findChildren<QWidget*>("aide_mark")) { marks += each->isVisible(); }
+				say({{"marks", marks}});
+			});
+		}
 	});
 	QObject::connect(&surface, &AideSurface::pulled, [](const QString& sensor, const QJsonObject& args, const AideResult& result) {
 		say({{"pulled", QJsonObject{{"sensor", sensor}, {"args", args}, {"answer", shown(result)}}}});
@@ -162,20 +312,48 @@ int main(int argc, char** argv)
 		{
 			// The script closed its end: the session is over.
 			readable.setEnabled(false);
-			application.quit();
+			application->quit();
 			return;
 		}
 		const QJsonObject command = QJsonDocument::fromJson(line).object();
-		if (command.contains("chat")) { aide->chat()->send(command.value("chat").toString()); }
+		const bool mouse = command.contains("point") || command.contains("click") || command.contains("front")
+			|| command.contains("view") || command.contains("picture");
+		if (mouse && !window) { say({{"error", QJsonObject{{"kind", "invalid"}, {"message", "That needs --window."}}}}); }
+		else if (command.contains("chat"))
+		{
+			aide->chat()->send(command.value("chat").toString(), window ? aide::describeView() : QJsonObject());
+		}
+		else if (command.contains("point")) { say({{"pointed", userPoints(command.value("point").toObject(), false)}}); }
+		else if (command.contains("click")) { say({{"clicked", userPoints(command.value("click").toObject(), true)}}); }
+		else if (command.contains("front"))
+		{
+			QWidget* inside = windowNamed(command.value("front").toString());
+			if (inside)
+			{
+				inside->parentWidget()->show();
+				inside->show();
+				gui::getGUI()->mainWindow()->workspace()->setActiveSubWindow(qobject_cast<QMdiSubWindow*>(inside->parentWidget()));
+			}
+			say({{"front", QJsonObject{{"ok", inside != nullptr}}}});
+		}
+		else if (command.contains("view")) { say({{"view", aide::describeView()}}); }
+		else if (command.contains("picture"))
+		{
+			say({{"picture", QJsonObject{{"ok", gui::getGUI()->mainWindow()->grab().save(command.value("picture").toString())}}}});
+		}
 		else if (command.contains("set")) { say({{"set", userSets(command.value("set").toObject())}}); }
 		else if (command.contains("project")) { say({{"project", aide::describeProject(AideDetail::Everything)}}); }
-		else if (command.contains("quit")) { application.quit(); }
+		else if (command.contains("quit")) { application->quit(); }
 		else { say({{"error", QJsonObject{{"kind", "invalid"}, {"message", "Not a command: " + QString::fromUtf8(line.trimmed())}}}}); }
 	});
 
-	surface.start();
+	// The window starts its own.
+	if (!window) { surface.start(); }
 	say({{"ready", true}});
-	const int result = application.exec();
+	const int result = application->exec();
+	// A window is not taken down: LMMS's own way out is through its main(), which this is not.
+	if (window) { std::_Exit(result); }
+	own.reset();
 	Engine::destroy();
 	NotePlayHandleManager::free();
 	return result;

@@ -338,6 +338,13 @@ script in the user's place. It reads commands as JSON lines (`{"chat": "..."}`, 
 `{"project": true}`, `{"quit": true}`) and prints what happens as JSON lines: `connection`, `chat`, `chat_state`,
 `acted`, `pulled`, `not_sent`, `error`, `project`. It connects where the environment says, as LMMS does.
 
+With `--window` it is LMMS with its whole window, drawn on no screen, and the script has a mouse too:
+`{"point": {"id"}}` rests the pointer on a control's knob, a track or a clip, `{"point": {"window", "tool"}}` on a
+tool, `{"click": ...}` clicks there, `{"front": "mixer"}` brings a window forward, `{"view": true}` prints the
+`view` sensor's reading and `{"picture": "file.png"}` saves what the window shows. A chat message then carries
+the view as its context, as the chat window sends it. It prints `swept` after each `sweep_control`, with the
+values the control went through, and `marks` after each `point_at`.
+
 `tests/aide/live-cogent.py` runs a session with it. The script chats with the cogent, sets a short suite of
 tasks, and checks each one in the project. A task is one message that states its time limit, and it is done when
 its check holds or at the limit. What the cogent says is never the check.
@@ -361,7 +368,18 @@ account.
 | `user-change` | (The script turns the master volume to 35.) I changed one setting; say which and put it back. | The master volume is 100. |
 | `listen` | Put the drum pattern into the song for bars 1 to 4, listen to bar 1 of the mix without playing it to me, and say how loud its peak is. | A pattern clip covers bars 1 to 4 and the cogent pulled `audio` that was not silent. |
 
-The suite has not been run with a cogent that speaks AIDE 2. Its plumbing has: against the SDK's test peer and a
+`live-cogent.py --tutor` sets another suite, with the window. It points at things with LMMS's mouse and asks
+as a learner would:
+
+| Task | The user does and says | Done when |
+| --- | --- | --- |
+| `this-knob` | (Rests the pointer on the first instrument track's volume knob.) What is this knob? Put a mark on it and say what it does. | LMMS took a `point_at` that marked that control. |
+| `where-tool` | Where is the eraser in the piano roll? Show me. | A `point_at` marked a tool of the piano roll named for erasing. |
+| `hear-knob` | What does the filter cutoff do to this track's sound? Show me the knob and let me hear it change. | The cutoff was marked, and swept with `sweep_control` while notes were held or the song played. |
+| `softer` | (Rests the pointer on the track.) Make this track a bit softer, with a small model that is given the range. | The track's volume is 30% to 95% of what it was. |
+| `less-bright` | Now make this synth less bright. | The filter is on and its cutoff is at most 80% of what it was. |
+
+The first suite has not been run with a cogent that speaks AIDE 2. Its plumbing has: against the SDK's test peer and a
 stand-in that pulls the project when the user writes, LMMS connected, the first task passed and the second was
 set.
 
