@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A session with a real cogent: LMMS without its window, a script in the user's place.
 
-  SOFTMAX_TOKEN=... tests/aide/live-cogent.py BUILD_DIR [OUT_DIR] [FIRST_TASK]
+  SOFTMAX_TOKEN=... tests/aide/live-cogent.py [--tutor] BUILD_DIR [OUT_DIR] [FIRST_TASK]
 
 The script chats with the cogent through LMMS, sets it a short suite of tasks and checks each one in the
 project. A task is one message with its time limit; it is done when its check holds in the project, or at
@@ -17,14 +17,21 @@ Which cogent it reaches is the AIDE SDK's to say, from the environment:
 - With AIDE_RELAY_URL and AIDE_WORKSPACE_ID as well, the cogent behind that relay, such as one on this
   machine. Nothing is asked of Softmax, and SOFTMAX_TOKEN is whatever credential that relay takes.
 
+With --tutor the suite is another one, and LMMS has its whole window, drawn on no screen: the script points at
+things with LMMS's mouse and asks the cogent what they are, where a tool is and what a knob does to the sound.
+Those tasks are done when LMMS took the action that shows it (a mark on the right thing, a control swept while
+something sounds), or when the project holds the change. Pictures of the window with each mark are kept.
+
 SOFTMAX_TOKEN must be given either way: the saved credential of `softmax login` is never used, so that this
 does not reach your own cogent by accident. The suite takes from five minutes to about an hour and a half.
 
 It writes, in OUT_DIR (default: a new temporary directory): session.jsonl (every line LMMS printed),
 progress.log (for a person) and results.json. The exit code is 0 when every task passed.
 """
-import json, os, subprocess, sys, tempfile, threading, time
+import json, os, re, subprocess, sys, tempfile, threading, time
 
+TUTOR = "--tutor" in sys.argv
+sys.argv = [each for each in sys.argv if each != "--tutor"]
 if len(sys.argv) < 2 or not os.environ.get("SOFTMAX_TOKEN"):
     sys.exit(__doc__)
 LMMS = os.path.abspath(sys.argv[1])
@@ -47,11 +54,14 @@ with open(os.path.join(HERE, "lmmsrc.xml"), "w") as config:
 # Where to connect is kept; whose coworld this LMMS would be is not the session's to inherit.
 env = {k: v for k, v in os.environ.items() if k not in ("AIDE_COWORLD", "AIDE_LEAGUE")}
 env["LMMS_PLUGIN_DIR"] = LMMS + "/plugins"
+# The window's artwork and its default project come from the source tree this script is in.
+env.setdefault("LMMS_DATA_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "data") + "/")
 
 session = open(os.path.join(HERE, "session.jsonl"), "a")
 progress = open(os.path.join(HERE, "progress.log"), "a")
 lines, arrived = [], threading.Condition()
-state = {"status": "", "ready": False, "busy": False, "chat": [], "acts": 0, "pulls": [], "task_pulls_from": 0}
+state = {"status": "", "ready": False, "busy": False, "chat": [], "acts": 0, "pulls": [], "task_pulls_from": 0,
+         "acted": [], "task_acted_from": 0, "swept": [], "pictures": 0}
 
 
 def note(text):
@@ -64,7 +74,7 @@ def refusal(answer):
     return "ok" if "error" not in answer else f"refused as {answer['error']['kind']}: {answer['error']['message']}"
 
 
-program = subprocess.Popen([LMMS + "/tests/AideLiveSession", os.path.join(HERE, "lmmsrc.xml")], stdin=subprocess.PIPE,
+program = subprocess.Popen([LMMS + "/tests/AideLiveSession", os.path.join(HERE, "lmmsrc.xml")] + (["--window"] if TUTOR else []), stdin=subprocess.PIPE,
                            stdout=subprocess.PIPE, stderr=open(os.path.join(HERE, "session.err"), "a"), text=True, env=env)
 
 
@@ -92,7 +102,19 @@ def read():
         elif "acted" in line:
             state["acts"] += 1
             acted = line["acted"]
+            state["acted"].append(acted)
             note(f"act {acted['actuator']} args={json.dumps(acted['args'])[:300]} {refusal(acted['answer'])}")
+        elif "swept" in line:
+            state["swept"].append(line["swept"])
+            values = line["swept"]["values"]
+            note(f"swept control {line['swept']['id']} through {len(values)} values, {min(values, default=0)} to {max(values, default=0)}")
+        elif "marks" in line:
+            # A mark is on the screen now: keep what the window shows.
+            state["pictures"] += 1
+            note(f"{line['marks']} marks on the screen (mark-{state['pictures']}.png)")
+            send({"picture": os.path.join(HERE, f"mark-{state['pictures']}.png")})
+        elif "pointed" in line or "clicked" in line:
+            note(f"user: {json.dumps(line)[:400]}")
         elif "pulled" in line:
             state["pulls"].append(line["pulled"])
             pulled = line["pulled"]
@@ -205,7 +227,100 @@ def check_heard(p):
     return bool(placed and heard), f"{len(placed)} pattern clips over bars 1 to 4, peaks of the audio it pulled {peaks}"
 
 
+# The tutor suite. What the user points at is chosen from the project a new LMMS opens with.
+chosen = {}
+
+
+def synth(p):
+    return next(t for t in p["tracks"] if t["type"] == "instrument")
+
+
+def named(owner, pattern):
+    return next((c for c in owner.get("controls", []) if re.search(pattern, c["name"], re.I)), None)
+
+
+def acted(actuator):
+    """This task's actions with that actuator that LMMS took, each with its arguments and LMMS's answer."""
+    return [each for each in state["acted"][state["task_acted_from"]:]
+            if each["actuator"] == actuator and "value" in each["answer"]]
+
+
+def user_points_at_volume():
+    send({"front": "song_editor"})
+    track = synth(project())
+    chosen["track"], chosen["volume"] = track["id"], control(track, "Volume")["id"]
+    send({"point": {"id": chosen["volume"]}})
+    time.sleep(2)
+
+
+def check_marked_the_knob(p):
+    marked = [each["answer"]["value"].get("pointing_at", {}) for each in acted("point_at")]
+    ids = [each.get("control", {}).get("id") for each in marked]
+    return chosen["volume"] in ids, f"marks on controls {ids}, the user pointed at {chosen['volume']}"
+
+
+def check_marked_the_eraser(p):
+    marked = [each["answer"]["value"].get("pointing_at", {}) for each in acted("point_at")]
+    tools = [(each.get("window"), each.get("tool")) for each in marked]
+    return any(window == "piano_roll" and re.search("erase", tool or "", re.I) for window, tool in tools), f"marks on {tools}"
+
+
+def check_heard_the_cutoff(p):
+    cutoff = named(synth(p), "cutoff frequency$")
+    swept = [each["answer"]["value"] for each in acted("sweep_control")]
+    on_cutoff = [each for each in swept if cutoff and each["control"]["id"] == cutoff["id"]]
+    sounding = len(acted("play_notes")) + len([each for each in acted("transport") if each["args"].get("action") == "play"])
+    moved = [len(each["values"]) for each in state["swept"] if cutoff and each["id"] == cutoff["id"]]
+    shown = [each["answer"]["value"].get("pointing_at", {}).get("control", {}).get("id") for each in acted("point_at")]
+    ok = bool(on_cutoff and sounding and cutoff["id"] in shown)
+    return ok, (f"{len(swept)} sweeps, {len(on_cutoff)} of the cutoff through {moved} values, {sounding} things sounding, "
+                f"marks on controls {shown}, the cutoff is {cutoff and cutoff['id']}")
+
+
+def user_points_at_track():
+    send({"front": "song_editor"})
+    track = synth(project())
+    chosen["volume_before"] = control(track, "Volume")["value"]
+    cutoff = named(track, "cutoff frequency$")
+    chosen["cutoff_before"] = cutoff and cutoff["value"]
+    send({"point": {"id": track["id"]}})
+    time.sleep(2)
+
+
+def check_softer(p):
+    now = control(synth(p), "Volume")["value"]
+    before = chosen["volume_before"]
+    return 0.3 * before <= now <= 0.95 * before, f"the track's volume was {before} and is {now}"
+
+
+def check_less_bright(p):
+    track = synth(p)
+    cutoff, filtered = named(track, "cutoff frequency$"), named(track, "filter enabled$")
+    detail = (f"the cutoff was {chosen['cutoff_before']} and is {cutoff and cutoff['value']}, "
+              f"the filter is {'on' if filtered and filtered['value'] else 'off'}")
+    return bool(cutoff and filtered and filtered["value"] and cutoff["value"] <= 0.8 * chosen["cutoff_before"]), detail
+
+
 NO_QUESTIONS = " I can't answer questions while you work, so use your own judgment."
+TUTOR_TASKS = [
+    {"id": "this-knob", "minutes": 12, "check": check_marked_the_knob, "before": user_points_at_volume, "say":
+        "Hi! I'm new to LMMS and I'd like you to be my tutor in it, here in the app. First: what is this knob I'm "
+        "pointing at? Put a mark on it on my screen so I know we mean the same one, and tell me in a sentence or two "
+        "what it does. You have 12 minutes." + NO_QUESTIONS},
+    {"id": "where-tool", "minutes": 8, "check": check_marked_the_eraser, "say":
+        "Where is the eraser in the piano roll? Show me on the screen. You have 8 minutes." + NO_QUESTIONS},
+    {"id": "hear-knob", "minutes": 12, "check": check_heard_the_cutoff, "say":
+        "What does the filter cutoff of the TripleOscillator track do to its sound? Don't only describe it: show me "
+        "where the knob is, and let me hear the sound change while it moves. Leave the sound as you found it "
+        "afterwards. You have 12 minutes." + NO_QUESTIONS},
+    {"id": "softer", "minutes": 10, "check": check_softer, "before": user_points_at_track, "say":
+        "Make this track a bit softer. Requests like this one, where the answer is one number on a control's range, "
+        "should go to a small fast model that is given the control's range and step and what I asked for, and not "
+        "be picked by the slow agent: set that up as a decision model you can route to again. You have 10 minutes."
+        + NO_QUESTIONS},
+    {"id": "less-bright", "minutes": 10, "check": check_less_bright, "before": user_points_at_track, "say":
+        "Now make this synth less bright, the same way. You have 10 minutes." + NO_QUESTIONS},
+]
 TASKS = [
     {"id": "look", "minutes": 10, "check": check_seen, "say":
         "Hi! I want us to make music together in this LMMS project. Before anything else, look at what is in it: "
@@ -233,6 +348,8 @@ TASKS = [
         + NO_QUESTIONS},
 ]
 
+if TUTOR:
+    TASKS = TUTOR_TASKS
 results = {"tasks": []}
 
 
@@ -270,7 +387,7 @@ for task in TASKS:
     if "before" in task:
         task["before"]()
     record["started_at"], acts_before = stamp(), state["acts"]
-    state["task_pulls_from"] = len(state["pulls"])
+    state["task_pulls_from"], state["task_acted_from"] = len(state["pulls"]), len(state["acted"])
     note(f"TASK {task['id']}: {task['say']}")
     send({"chat": task["say"]})
     deadline, record["status"] = time.time() + task["minutes"] * 60, "timeout"
@@ -302,7 +419,9 @@ if program.poll() is None and arrived_ok:
     said = len(state["chat"])
     note("QUESTION")
     send({"chat": "Last thing, and this one is only a question: in three or four sentences, how did you make the number "
-                  "choices just now (the kick's volume, the hat's pan, which steps are on)? Which model decided what?"})
+                  "choices just now (" + ("how much softer, how much less bright" if TUTOR else
+                                          "the kick's volume, the hat's pan, which steps are on")
+                  + ")? Which model decided what?"})
     deadline = time.time() + 360
     time.sleep(20)
     while time.time() < deadline and state["busy"]:

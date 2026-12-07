@@ -49,7 +49,9 @@ using softmax::aide::AideSubscribe;
  *
  *  - What changes while an actuator runs is the cogent's doing, not the
  *    user's (`cogentActing`), and the sensors are told to look again
- *    afterwards (`acted`).
+ *    afterwards (`changed`). A motion an actuator started goes on after its
+ *    answer, makes each of its steps with `changeAsCogent`, and ends when
+ *    the user takes what it moves (`userEdits`).
  *  - A reading that takes time is a render, which plays the song where
  *    nobody hears it: until it has answered, nothing is changed (an actuator
  *    is refused as `busy`) and what moves is not news (`reading`).
@@ -86,11 +88,20 @@ public:
 
 	//! True while an actuator runs: what changes now is the cogent's doing.
 	bool cogentActing() const { return m_acting > 0; }
+	//! Changes the object with this id as the cogent's doing and no actuator's answer: one step of a motion
+	//! an actuator started.
+	void changeAsCogent(qint64 object, const std::function<void()>& change);
 	//! True while a reader is at work: what moves now is not the user's doing.
 	bool reading() const { return m_reading > 0; }
 
 signals:
-	//! An actuator ran, with this outcome: what the sensors report may have changed.
+	//! An actuator ran: anything the sensors report may have changed.
+	void changed();
+	//! A step of a motion changed the object with this id, and nothing else.
+	void moved(qint64 object);
+	//! The user starts to edit the object with this id. Said by what watches the user's edits, in AideSensors.cpp.
+	void userEdits(qint64 object);
+	//! An actuator ran, with this outcome.
 	void acted(const QString& actuator, const QJsonObject& args, const softmax::aide::AideResult& result);
 	//! A pull was answered with this reading.
 	void pulled(const QString& sensor, const QJsonObject& args, const softmax::aide::AideResult& result);
@@ -118,6 +129,14 @@ void registerAideAudio(AideSurface& surface);
 void registerAideView(AideSurface& surface);
 //! Registers what LMMS lets the cogent do. In AideActuators.cpp.
 void registerAideActuators(AideSurface& surface);
+//! Registers what the cogent does over time, for the user to hear: a control
+//! moved from one value to another, notes held. In AideMotion.cpp, called by
+//! `registerAideActuators`.
+void registerAideMotion(AideSurface& surface);
+//! Registers how the cogent shows the user something: a window brought to the
+//! front, a mark drawn around a control, a clip or a tool. Nothing without
+//! LMMS's window. In AidePoint.cpp, called by `registerAideView`.
+void registerAidePointing(AideSurface& surface);
 
 } // namespace lmms
 

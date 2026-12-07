@@ -149,7 +149,7 @@ AideResult setControl(AutomatableModel* control, const QJsonValue& given)
 		return aideInvalid(QString("The control %1 goes from %2 to %3.").arg(control->fullDisplayName()).arg(minimum).arg(maximum));
 	}
 	control->addJournalCheckPoint();
-	control->setValue(value);
+	control->setValue(aide::onGrid(control, value));
 	return AideResult(aide::describeControl(control));
 }
 
@@ -709,6 +709,8 @@ void registerAideActuators(AideSurface& surface)
 			Engine::getSong()->loadProject(file);
 			return AideResult(QJsonObject{{"file", Engine::getSong()->projectFileName()}});
 		});
+
+	registerAideMotion(surface);
 }
 
 } // namespace lmms

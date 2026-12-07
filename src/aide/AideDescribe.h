@@ -29,6 +29,8 @@
 #include <QJsonObject>
 
 class QObject;
+class QPoint;
+class QWidget;
 
 namespace lmms
 {
@@ -70,6 +72,8 @@ JournallingObject* objectOf(const QJsonValue& id);
 /*! One control: any value a knob, fader, switch or list in LMMS sets.
  *  `{id, name, value, min, max, step, type}`, with `options` for a list. */
 QJsonObject describeControl(AutomatableModel* model, const QObject* owner = nullptr);
+//! A value as a control takes it: within its range and on its step, as its knob puts it.
+float onGrid(const AutomatableModel* model, float value);
 /*! Every control under `owner`, except those of the clips and effects
  *  under it, which are described with their clip or effect. */
 QJsonArray describeControls(QObject* owner);
@@ -100,6 +104,16 @@ QJsonObject describeObject(JournallingObject* object);
  *  first, and what each open editor shows and has selected. Empty without
  *  LMMS's window. In AideView.cpp. */
 QJsonObject describeView();
+/*! What a widget of LMMS's window is, with the window, track, effect or
+ *  mixer channel it lies in: `window`, and what applies of `control`, `clip`,
+ *  `track`, `effect`, `mixer_channel`, `tool`, `menu`, `part` and `tip`.
+ *  `where` is the place on the screen that is meant, for a menu's item.
+ *  Empty for the chat window. In AideView.cpp. */
+QJsonObject describeWidget(QWidget* widget, const QPoint& where);
+//! The window whose content `inside` is: its kind, its title, the track an instrument's window is of. In AideView.cpp.
+QJsonObject describeWindow(QWidget* inside);
+//! A button's or a menu item's name as the user reads it: without markup and without the mark of its key.
+QString plainText(QString text);
 
 } // namespace aide
 

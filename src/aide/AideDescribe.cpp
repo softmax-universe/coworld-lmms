@@ -146,6 +146,13 @@ JournallingObject* objectOf(const QJsonValue& id)
 	return Engine::projectJournal()->journallingObject(static_cast<jo_id_t>(id.toDouble()));
 }
 
+float onGrid(const AutomatableModel* model, float value)
+{
+	const float least = model->minValue<float>(), most = model->maxValue<float>(), step = model->step<float>();
+	if (step > 0) { value = least + std::round((value - least) / step) * step; }
+	return qBound(least, value, most);
+}
+
 QJsonObject describeControl(AutomatableModel* model, const QObject* owner)
 {
 	QJsonObject control{{"id", idOf(model)}, {"name", owner ? pathOf(model, owner) : model->fullDisplayName()}};
