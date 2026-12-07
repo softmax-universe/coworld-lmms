@@ -391,6 +391,23 @@ as a learner would:
 | `softer` | (Rests the pointer on the track.) Make this track a bit softer, with a small model that is given the range. | The track's volume is 30% to 95% of what it was. |
 | `less-bright` | Now make this synth less bright. | The filter is on and its cutoff is at most 80% of what it was. |
 
+`live-cogent.py --router` has the cogent build a router: one call to a small fast model that picks the control
+and its value, or the action, for a small request, so that the slow agent picks neither. Before each message the
+script rests the pointer on the first instrument track, or on the knob named below. `results.json` has how many
+seconds each task took and how long it was until LMMS took the first action. LMMS cannot see what did the
+choosing: read that in the files the cogent kept, from an export of its workspace.
+
+| Task | The user says | Done when |
+| --- | --- | --- |
+| `build` | Build a router, in the background, and use it when it is ready: make this track a bit softer. After 25 seconds: while that is being built, set the tempo to 100. | The track's volume is lower, and the tempo was 100 within a minute of the second message. A tempo that came later makes the task `slow`. |
+| `pan` | Pan this a little to the left. | The track's panning is 2 to 60 further left. |
+| `master` | Turn the master volume down a touch. | The song's master volume is 2 to 40 lower, or the fader of the mixer's master channel 0.02 to 0.4 lower. |
+| `darker` | Make this synth darker. | The filter is on and its cutoff is at most 95% of what it was. The detail says how far it went. |
+| `expand` | (Pointer on the volume knob.) Let me hear what this knob does. If the router cannot take that, expand it so that it picks an action. | The control under the pointer was swept while notes were held or the song played. |
+| `expanded` | (Pointer on the panning knob.) Let me hear this one too. | The same, for that knob. |
+| `re-prompt` | "A bit" is never more than 3 percent of a control's range. Change the router's prompt, then make this track a bit louder. | The track's volume is 0.05 to 6 higher. |
+| `re-prompted` | A bit softer again. | The track's volume is 0.05 to 6 lower. |
+
 The first suite has not been run with a cogent that speaks AIDE 2. Its plumbing has: against the SDK's test peer and a
 stand-in that pulls the project when the user writes, LMMS connected, the first task passed and the second was
 set.
