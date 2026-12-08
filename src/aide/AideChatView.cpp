@@ -29,6 +29,7 @@
 #include <QLineEdit>
 #include <QMdiSubWindow>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QScrollBar>
 #include <QTextBrowser>
 #include <QVBoxLayout>
@@ -86,6 +87,15 @@ AideChatView::AideChatView(AideSurface* surface) :
 	connect(m_stop, &QPushButton::clicked, chat, &AideChat::cancel);
 	connect(m_messages, &QTextBrowser::anchorClicked, this, &AideChatView::followLink);
 	connect(chat, &AideChat::changed, this, &AideChatView::draw);
+	// The reader's place is theirs: only their own scrolling moves it. The bar's length follows the thread
+	// late, as Qt lays it out, and changes with the panel's size, so the place is taken again each time.
+	QScrollBar* bar = m_messages->verticalScrollBar();
+	connect(bar, &QScrollBar::valueChanged, this, [this, bar](int value) {
+		if (m_placing) { return; }
+		m_place = value;
+		m_atEnd = value == bar->maximum();
+	});
+	connect(bar, &QScrollBar::rangeChanged, this, &AideChatView::keepPlace);
 	connect(m_aide, &Aide::connectionChanged, this, &AideChatView::drawStatus);
 	draw();
 
@@ -125,8 +135,14 @@ void AideChatView::draw()
 				tr("Send again").toHtmlEscaped(), tr("Discard").toHtmlEscaped());
 		html += paragraph(true, unsent.text, "<br><i>" + note + "</i>");
 	}
-	m_messages->setHtml(html);
-	m_messages->verticalScrollBar()->setValue(m_messages->verticalScrollBar()->maximum());
+	// Drawn again only when it reads differently: what the cogent is doing also arrives as a change.
+	if (html != m_drawn)
+	{
+		m_drawn = html;
+		const QScopedValueRollback placing(m_placing, true);
+		m_messages->setHtml(html);
+		keepPlace();
+	}
 	// A question from the cogent is answered by the next message.
 	const bool asked = !chat->messages().isEmpty() && chat->messages().last().role == "cogent" && chat->messages().last().asks;
 	m_input->setPlaceholderText(asked ? tr("Answer your cogent...") : tr("Write to your cogent..."));
@@ -143,11 +159,21 @@ void AideChatView::drawStatus()
 	m_stop->setVisible(state.busy);
 }
 
+// At the end of the thread, where new messages arrive, or where the reader scrolled back to.
+void AideChatView::keepPlace()
+{
+	const QScopedValueRollback placing(m_placing, true);
+	QScrollBar* bar = m_messages->verticalScrollBar();
+	bar->setValue(m_atEnd ? bar->maximum() : m_place);
+}
+
 void AideChatView::send()
 {
 	const QString text = m_input->text().trimmed();
 	if (text.isEmpty()) { return; }
 	m_input->clear();
+	// Their own message is at the end, and they are brought to it.
+	m_atEnd = true;
 	// With what the user has in front of them as they send it: "this knob" means what is there now.
 	m_aide->chat()->send(text, aide::describeView());
 }
