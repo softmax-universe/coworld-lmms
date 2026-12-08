@@ -144,11 +144,13 @@ public:
 		QJsonObject message{{"seq", m_messages.size() + 1}, {"role", "cogent"}, {"text", text}, {"at", "2026-12-04T19:02:11Z"}};
 		if (asks) { message.insert("asks", true); }
 		m_messages.append(message);
-		send({{"jsonrpc", "2.0"}, {"method", "chat.message"}, {"params", QJsonObject{{"thread", Thread}, {"message", message}}}});
+		notify("chat.message", {{"thread", Thread}, {"message", message}});
 	}
+	//! A notification. Every frame has an id of its own; the method, not the id, says that it is one.
 	void notify(const QString& method, const QJsonObject& params)
 	{
-		send({{"jsonrpc", "2.0"}, {"method", method}, {"params", params}});
+		send({{"jsonrpc", "2.0"}, {"id", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"method", method},
+			{"params", params}});
 	}
 
 private:
@@ -178,11 +180,13 @@ private:
 			m_answers.insert(frame.value("id").toString(), frame);
 			return;
 		}
-		if (!frame.contains("id"))
+		// `sense` is the one notification an app sends. It has an id like every frame, and gets no answer.
+		if (method == "sense")
 		{
-			if (method == "sense") { m_senses[params.value("sensor").toString()].append(params); }
+			m_senses[params.value("sensor").toString()].append(params);
 			return;
 		}
+		if (!frame.contains("id")) { return; }
 		// The cogent's part: what an app asks of it.
 		QJsonObject result;
 		if (method == "hello")
