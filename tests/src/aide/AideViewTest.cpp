@@ -32,6 +32,7 @@
 #include <QMdiArea>
 #include <QMdiSubWindow>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTextBrowser>
 #include <QTextTable>
@@ -704,6 +705,72 @@ private slots:
 			QVERIFY(colour(row) != messages->palette().color(QPalette::Base));
 			QVERIFY(std::abs(colour(row).lightness() - text.lightness()) > 90);
 		}
+	}
+
+	// A thread of short and long messages is not always laid out to its end by the time it is drawn, and
+	// the bar's length is then still the one before: a new message must not be left below what is shown.
+	void theChatStaysWhereTheReaderIs()
+	{
+		AideChatView* chat = getGUI()->getAideChatView();
+		auto* messages = chat->findChild<QTextBrowser*>();
+		auto* input = chat->findChild<QLineEdit*>();
+		QScrollBar* bar = messages->verticalScrollBar();
+		front(chat);
+		// Wide enough that Qt has not laid a new message out by the time it is drawn.
+		chat->parentWidget()->resize(520, 420);
+		const auto said = [&](const QString& text) {
+			m_cogent->say(text);
+			if (!QTest::qWaitFor([&] { return messages->toPlainText().contains(text); }, 5000)) { return false; }
+			// Until the whole thread is laid out and the bar has its length.
+			QTest::qWait(400);
+			return true;
+		};
+		const QString sentence = "The countermelody is back up an octave, with the same notes and rhythm. ";
+		const auto text = [&sentence](int i) { return QString("Message %1. ").arg(i) + sentence.repeated(i % 2 ? 0 : 12); };
+		for (int i = 0; i < 60; ++i) { m_cogent->say(text(i)); }
+		QVERIFY(said("The last of the long ones."));
+		QVERIFY(bar->maximum() > 10 * messages->viewport()->height());
+		QCOMPARE(bar->value(), bar->maximum());
+
+		// At the end, the reader stays at the end as the thread grows, one message at a time.
+		int length = bar->maximum();
+		for (int i = 60; i < 72; ++i)
+		{
+			QVERIFY(said(text(i)));
+			QVERIFY(bar->maximum() > length);
+			QCOMPARE(bar->value(), bar->maximum());
+			length = bar->maximum();
+		}
+		// Their own message as well, while it is on its way and once the cogent has it.
+		const auto sent = [&](const QString& text) {
+			QTest::keyClicks(input, text);
+			QTest::keyClick(input, Qt::Key_Return);
+			if (!QTest::qWaitFor([&] { return messages->toPlainText().contains(text)
+				&& !messages->toPlainText().contains("Sending"); }, 3000)) { return false; }
+			QTest::qWait(400);
+			return true;
+		};
+		QVERIFY(sent("A bit softer"));
+		QVERIFY(bar->maximum() > length);
+		QCOMPARE(bar->value(), bar->maximum());
+		// What the cogent is doing changes nothing in the thread.
+		m_cogent->notify("chat.state", {{"thread", "thread_test"}, {"busy", true}, {"activity", "Thinking"}});
+		m_cogent->notify("chat.state", {{"thread", "thread_test"}, {"busy", false}});
+		QTest::qWait(400);
+		QCOMPARE(bar->value(), bar->maximum());
+
+		// Scrolled back to read something, the reader is left there.
+		const int place = bar->maximum() / 3;
+		bar->setValue(place);
+		length = bar->maximum();
+		QVERIFY(said("A new one, while the reader is further back."));
+		QVERIFY(bar->maximum() > length);
+		QCOMPARE(bar->value(), place);
+
+		// Their own message brings them to the end again.
+		QVERIFY(sent("Thanks"));
+		QCOMPARE(bar->value(), bar->maximum());
+		chat->parentWidget()->hide();
 	}
 
 	void theValueIsSmall()

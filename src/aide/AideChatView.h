@@ -25,6 +25,7 @@
 #ifndef LMMS_GUI_AIDE_CHAT_VIEW_H
 #define LMMS_GUI_AIDE_CHAT_VIEW_H
 
+#include <QString>
 #include <QWidget>
 
 class QLabel;
@@ -58,6 +59,7 @@ public:
 private:
 	void draw();
 	void drawStatus();
+	void keepPlace();
 	void send();
 	void followLink(const QUrl& link);
 
@@ -66,6 +68,13 @@ private:
 	QLineEdit* m_input;
 	QLabel* m_status;
 	QPushButton* m_stop;
+	//! The thread as it was last drawn.
+	QString m_drawn;
+	//! Where the reader is in it: at the end, or at a place of their own.
+	bool m_atEnd = true;
+	int m_place = 0;
+	//! While the bar is moved by this window and not by the reader.
+	bool m_placing = false;
 };
 
 } // namespace gui

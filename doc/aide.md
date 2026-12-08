@@ -317,7 +317,9 @@ the knob under a mark, that a mark goes when its time is up and hides while anot
 marks, that an effect's mix in a mixer channel that is not the chosen one is brought to the screen, and that a
 window pulled out of LMMS's own is shown and marked. It then types into the chat window, and checks
 what the window shows of the thread, of the cogent's work and of a question, and that the message carried the
-view as its context. With `AIDE_TEST_PICTURES` naming a directory, it saves pictures of the window with the
+view as its context. After a long thread of short and long messages, it checks that a new message, the
+cogent's or the user's own, leaves a reader who was at the end of the thread at its end, and a reader who
+scrolled back where they were. With `AIDE_TEST_PICTURES` naming a directory, it saves pictures of the window with the
 marks on it.
 
 `tests/aide/scripted-cogent.mjs` starts a real LMMS against the SDK's test peer
