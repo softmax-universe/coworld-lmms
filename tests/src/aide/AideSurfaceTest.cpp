@@ -304,20 +304,34 @@ private slots:
 		QVERIFY(cutoff);
 		cutoff->setScaleLogarithmic(true);
 		const float low = cutoff->minValue() + 100, high = cutoff->maxValue() - 100;
-		QVERIFY(m_cogent->act("sweep_control", {{"id", double(cutoff->id())}, {"from", low}, {"to", high}, {"seconds", 0.6}}).contains("result"));
-		QList<float> rising;
-		QElapsedTimer travel;
-		travel.start();
-		while (travel.elapsed() < 900)
+		// Halfway through its time the knob is at most halfway along its travel, which is under a quarter of the
+		// way between the two values: a knob moved evenly along its value would be near halfway between them by
+		// then. The clock here starts before the motion's own, so a look is never later in the motion than this
+		// clock says. A machine too busy to look in those moments has seen nothing, and the motion is made again.
+		bool looked = false;
+		for (int attempt = 0; attempt < 5 && !looked; ++attempt)
 		{
-			QTest::qWait(15);
-			if (rising.isEmpty() || rising.last() != cutoff->value()) { rising.append(cutoff->value()); }
+			QElapsedTimer travel;
+			travel.start();
+			QVERIFY(m_cogent->act("sweep_control", {{"id", double(cutoff->id())}, {"from", low}, {"to", high}, {"seconds", 0.6}}).contains("result"));
+			QList<float> rising;
+			while (travel.elapsed() < 900)
+			{
+				QTest::qWait(15);
+				const float value = cutoff->value();
+				const qint64 at = travel.elapsed();
+				if (at >= 250 && at <= 300)
+				{
+					looked = true;
+					QVERIFY2(value < low + (high - low) * 0.28f, qPrintable(QString("%1 at %2 ms").arg(value).arg(at)));
+				}
+				if (rising.isEmpty() || rising.last() != value) { rising.append(value); }
+			}
+			QVERIFY(std::is_sorted(rising.cbegin(), rising.cend()));
+			QTRY_COMPARE_WITH_TIMEOUT(cutoff->value(), aide::onGrid(cutoff, high), 3000);
+			if (looked) { QVERIFY2(rising.size() > 5, qPrintable(QString::number(rising.size()))); }
 		}
-		QVERIFY2(rising.size() > 5, qPrintable(QString::number(rising.size())));
-		QVERIFY(std::is_sorted(rising.cbegin(), rising.cend()));
-		QCOMPARE(cutoff->value(), aide::onGrid(cutoff, high));
-		// Halfway along the travel is far below halfway between the two values.
-		QVERIFY2(rising.at(rising.size() / 2) < (low + high) / 2, qPrintable(QString::number(rising.at(rising.size() / 2))));
+		QVERIFY(looked);
 
 		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("sweep_control", {{"id", id}, {"to", 500}, {"seconds", 1}})), QString("invalid"));
 		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("sweep_control", {{"id", id}, {"to", 50}, {"seconds", 600}})), QString("invalid"));
