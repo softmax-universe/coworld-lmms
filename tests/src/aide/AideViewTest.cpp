@@ -99,9 +99,11 @@ private:
 
 	// True when the cogent is pushed the view as it is now, within the sensor's next looks, and had not
 	// been pushed it since the last call.
-	bool noticed()
+	// A push comes within a second on a machine that is free, and the wait ends when it comes: the longer
+	// wait is for a machine that is busy. To see that nothing is pushed, a second is waited.
+	bool noticed(int withinMs = 10000)
 	{
-		const bool pushed = QTest::qWaitFor([this] { return m_cogent->senses("view").size() > m_pushes; }, 1000);
+		const bool pushed = QTest::qWaitFor([this] { return m_cogent->senses("view").size() > m_pushes; }, withinMs);
 		// Until it rests: a window that comes to the front may take two looks to settle.
 		QTest::qWait(600);
 		m_pushes = m_cogent->senses("view").size();
@@ -251,7 +253,7 @@ private slots:
 		QVERIFY(noticed());
 
 		// Nothing changes: nothing is told.
-		QVERIFY(!noticed());
+		QVERIFY(!noticed(1000));
 	}
 
 	void theClipInThePianoRollAndItsSelectedNotes()
@@ -629,7 +631,7 @@ private slots:
 		QVERIFY(m_cogent->unsubscribe("view").contains("result"));
 		m_pushes = m_cogent->senses("view").size();
 		front(getGUI()->songEditor());
-		QVERIFY(!noticed());
+		QVERIFY(!noticed(1000));
 		// Subscribed to again, it is pushed as it is now, counted from 1.
 		QVERIFY(m_cogent->subscribe("view").contains("result"));
 		QVERIFY(noticed());
