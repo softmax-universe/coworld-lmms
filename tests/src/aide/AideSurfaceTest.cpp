@@ -30,6 +30,8 @@
 #include "AideDescribe.h"
 #include "AideSurface.h"
 #include "AideTestCogent.h"
+#include "AideWorkshop.h"
+#include "ConfigManager.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
@@ -615,6 +617,63 @@ private slots:
 		QVERIFY(QTest::qWaitFor([&] { return chat->messages().size() == 2 && chat->pending().isEmpty(); }, 3000));
 		QCOMPARE(chat->messages().last().role, QString("user"));
 		QCOMPARE(m_cogent->messages().last().toObject().value("text").toString(), QString("The bass."));
+	}
+
+	// Last: it loads other projects over the one the tests above built.
+	void aRestartBringsTheProjectBack()
+	{
+		QTemporaryDir folder;
+		QVERIFY(folder.isValid());
+		Song* song = Engine::getSong();
+		const auto bytes = [](const QString& path) {
+			QFile file(path);
+			return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+		};
+
+		// A project on disk that the user has changed since: it comes back changed, under its name, and unsaved.
+		const QString mine = folder.filePath("mine.mmp");
+		song->tempoModel().setValue(97);
+		QVERIFY(song->guiSaveProjectAs(mine));
+		QVERIFY(!song->isModified());
+		const QByteArray saved = bytes(mine);
+		song->tempoModel().setValue(123);
+		song->setModified();
+		QString note = aideSaveForRestart(folder.path());
+		QVERIFY(!note.isEmpty());
+		song->createNewProject();
+		QVERIFY(aideResumeAfterRestart(note));
+		QCOMPARE(song->getTempo(), 123);
+		QCOMPARE(song->projectFileName(), mine);
+		QVERIFY(song->isModified());
+		QCOMPARE(bytes(mine), saved);
+		// What the restart left for it is gone, and is not one of the user's recent projects.
+		QCOMPARE(QDir(folder.path()).entryList(QDir::Files), QStringList{"mine.mmp"});
+		QVERIFY(!ConfigManager::inst()->recentlyOpenedProjects().contains(folder.filePath("restart.mmp")));
+
+		// A project that is on disk as it is comes back from there, with nothing to save.
+		QVERIFY(song->guiSaveProjectAs(mine));
+		note = aideSaveForRestart(folder.path());
+		QVERIFY(QFileInfo::exists(folder.filePath("restart.json")));
+		QVERIFY(!QFileInfo::exists(folder.filePath("restart.mmp")));
+		song->createNewProject();
+		QVERIFY(aideResumeAfterRestart(note));
+		QCOMPARE(song->getTempo(), 123);
+		QCOMPARE(song->projectFileName(), mine);
+		QVERIFY(!song->isModified());
+
+		// A project that was never saved comes back with no name.
+		song->createNewProject();
+		song->tempoModel().setValue(88);
+		note = aideSaveForRestart(folder.path());
+		song->createNewProject();
+		QVERIFY(aideResumeAfterRestart(note));
+		QCOMPARE(song->getTempo(), 88);
+		QVERIFY(song->projectFileName().isEmpty());
+		QVERIFY(song->isModified());
+
+		// A copy of LMMS that was not restarted has no note.
+		QVERIFY(!aideResumeAfterRestart({}));
+		QVERIFY(!aideResumeAfterRestart(folder.filePath("restart.json")));
 	}
 };
 
