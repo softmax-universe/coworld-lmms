@@ -70,6 +70,9 @@
 #include "ProjectRenderer.h"
 #include "RenderManager.h"
 #include "Song.h"
+#ifdef LMMS_HAVE_AIDE
+#include "AideWorkshop.h"
+#endif
 
 #ifdef LMMS_DEBUG_FPE
 #include <fenv.h> // For feenableexcept
@@ -767,6 +770,15 @@ int main( int argc, char * * argv )
 		// srandom() calls in their init procedure
 		srand( getpid() + time( 0 ) );
 
+#ifdef LMMS_HAVE_AIDE
+		// A copy the cogent restarted has its project in a note, and nothing to recover.
+		const QString resumeNote = qEnvironmentVariable(AideResumeVariable);
+		qunsetenv(AideResumeVariable);
+		if (!resumeNote.isEmpty()) { QFile::remove(ConfigManager::inst()->recoveryFile()); }
+#else
+		const QString resumeNote;
+#endif
+
 		// recover a file?
 		QString recoveryFile = ConfigManager::inst()->recoveryFile();
 
@@ -857,6 +869,12 @@ int main( int argc, char * * argv )
 			fileToLoad = queuedFile;
 		}
 
+#ifdef LMMS_HAVE_AIDE
+		if (aideResumeAfterRestart(resumeNote))
+		{
+		}
+		else
+#endif
 		if( !fileToLoad.isEmpty() )
 		{
 			if( fileToLoad == recoveryFile )
@@ -902,6 +920,8 @@ int main( int argc, char * * argv )
 		{
 			Engine::getSong()->createNewProject();
 		}
+
+		getGUI()->connectCogent();
 
 		// Finally we start the auto save timer and also trigger the
 		// autosave one time as recover.mmp is a signal to possible other

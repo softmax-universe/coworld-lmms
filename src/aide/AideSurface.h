@@ -70,7 +70,7 @@ public:
 
 	explicit AideSurface(QObject* parent = nullptr);
 
-	//! Connects to the cogent once the event loop runs: by then LMMS has made or loaded its first project.
+	//! Connects to the cogent once the event loop runs. Call it when LMMS has made or loaded its first project.
 	void start();
 
 	//! The link to the cogent: its connection, its chat, and `sensorChanged` and `sensorEvent`.

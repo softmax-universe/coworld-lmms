@@ -45,6 +45,7 @@ if(LMMS_HAVE_AIDE)
 		aide/AideSensors.cpp
 		aide/AideSurface.cpp
 		aide/AideView.cpp
+		aide/AideWorkshop.cpp
 	)
 endif()
 
@@ -211,6 +212,13 @@ target_static_libraries(lmmsobjs ringbuffer)
 if(LMMS_HAVE_AIDE)
 	target_link_libraries(lmmsobjs softmax_aide)
 	target_include_directories(lmmsobjs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/aide")
+	# The workshop changes the source this copy is built from, and builds it here again. See doc/aide.md.
+	find_package(Git QUIET)
+	if(GIT_EXECUTABLE)
+		set_property(SOURCE aide/AideWorkshop.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+			LMMS_AIDE_SOURCE_DIR="${CMAKE_SOURCE_DIR}" LMMS_AIDE_BUILD_DIR="${CMAKE_BINARY_DIR}"
+			LMMS_AIDE_CMAKE="${CMAKE_COMMAND}" LMMS_AIDE_GIT="${GIT_EXECUTABLE}")
+	endif()
 endif()
 
 set_target_properties(lmms PROPERTIES
