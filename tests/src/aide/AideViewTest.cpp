@@ -632,6 +632,11 @@ private slots:
 		QStringList tools;
 		for (const auto each : roll.value("tools").toArray()) { tools.append(each.toObject().value("tool").toString()); }
 		QVERIFY2(tools.filter("Draw mode").size() == 1 && tools.filter("Erase mode").size() == 1, qPrintable(tools.join(", ")));
+		QJsonObject song;
+		for (const auto each : all.value("windows").toArray()) { if (each.toObject().value("window") == "song_editor") { song = each.toObject(); } }
+		QStringList songTools;
+		for (const auto each : song.value("tools").toArray()) { songTools.append(each.toObject().value("tool").toString()); }
+		QVERIFY2(songTools.filter("Loop points").size() == 1, qPrintable(songTools.join(", ")));
 		QVERIFY(QJsonDocument(all).toJson(QJsonDocument::Compact).size() < 60000);
 
 		answer = m_cogent->pull("interface", {{"window", "piano_roll"}});

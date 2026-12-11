@@ -65,6 +65,7 @@
 #include "MixerChannelView.h"
 #include "MixerView.h"
 #include "ModelView.h"
+#include "NStateButton.h"
 #include "PatternEditor.h"
 #include "PatternStore.h"
 #include "PianoRoll.h"
@@ -428,8 +429,10 @@ QList<Tool> toolsOf(QWidget* window)
 		{
 			QWidget* widget = bar->widgetForAction(action);
 			if (!widget || action->isSeparator()) { continue; }
-			// A button is named by its action. A box an editor put there itself, as the zoom is, by its tool tip.
-			const QString name = aide::plainText(qobject_cast<QToolButton*>(widget) ? action->text() : widget->toolTip());
+			// A button is named by its action. A box an editor put there itself, as the zoom is, by its tool tip,
+			// and so is a button added as a widget, as the timeline's loop points switch is: its action has no text.
+			QString name = aide::plainText(qobject_cast<QToolButton*>(widget) ? action->text() : widget->toolTip());
+			if (name.isEmpty()) { name = aide::plainText(widget->toolTip()); }
 			if (!name.isEmpty()) { tools.append({name, widget}); }
 		}
 	}
@@ -460,6 +463,8 @@ QJsonObject describeTools(const QString& name, QWidget* window)
 		QJsonObject described{{"tool", tool.name}};
 		const auto* button = qobject_cast<QAbstractButton*>(tool.widget);
 		if (button && button->isCheckable()) { described.insert("chosen", button->isChecked()); }
+		// A button that steps through states, as the loop points switch (0 off, 1 on) does, says which it is in.
+		if (const auto* states = qobject_cast<const NStateButton*>(tool.widget)) { described.insert("state", states->state()); }
 		tools.append(described);
 	}
 	QJsonObject described{{"window", name}, {"tools", tools}};
