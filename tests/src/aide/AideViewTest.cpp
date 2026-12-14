@@ -540,6 +540,32 @@ private slots:
 		QCOMPARE(actuate("stop_pointing", {}).value("removed").toInt(), 4);
 		QVERIFY(marks().isEmpty());
 
+		// An instrument's own knob, in a window that is not open yet: the window is opened, and the knob marked.
+		const QJsonObject synth = actuate("add_track", {{"type", "instrument"}, {"name", "Synth"}, {"instrument", "tripleoscillator"}});
+		qint64 waveShape = 0;
+		for (const QJsonValue each : m_cogent->pull("project", {{"track", synth.value("id")}, {"detail", "no_notes"}})
+			.value("result").toObject().value("value").toObject().value("controls").toArray())
+		{
+			if (each.toObject().value("name") == "Instrument > Osc 1 wave shape") { waveShape = each.toObject().value("id").toInteger(); }
+		}
+		QVERIFY2(waveShape != 0, "The TripleOscillator's Osc 1 wave shape is not among the track's controls.");
+		pointed = actuate("point_at", {{"id", double(waveShape)}, {"label", "Osc 1 wave shape"}});
+		QVERIFY2(pointed.value("pointing_at").toObject().contains("control"), qPrintable(QJsonDocument(pointed).toJson()));
+		QCOMPARE(windows().first(), "instrument");
+		actuate("stop_pointing", {});
+		actuate("remove_track", {{"id", synth.value("id")}});
+
+		// The parts of the song editor's timeline: the loop's markers, and the loop is described in `interface`.
+		pointed = actuate("point_at", {{"part", "loop_start"}, {"label", "Loop start"}});
+		QCOMPARE(pointed.value("pointing_at").toObject().value("window").toString(), "song_editor");
+		QTest::qWait(100);
+		QCOMPARE(marks().size(), 1);
+		const QJsonObject song = m_cogent->pull("interface", {{"window", "song_editor"}}).value("result").toObject().value("value").toObject();
+		QVERIFY2(song.value("timeline").toObject().value("loop").toObject().contains("enabled"), qPrintable(QJsonDocument(song).toJson()));
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("point_at", {{"part", "kitchen"}})), "invalid");
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("point_at", {{"window", "mixer"}, {"part", "loop"}})), "invalid");
+		actuate("stop_pointing", {});
+
 		// LMMS's own toolbar, and its menus where they are in its window.
 		pointed = actuate("point_at", {{"tool", "Song Editor"}});
 		QVERIFY2(pointed.value("pointing_at").toObject().value("tool").toString().contains("Song Editor", Qt::CaseInsensitive),
