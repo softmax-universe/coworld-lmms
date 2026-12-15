@@ -22,6 +22,8 @@
  *
  */
 
+#include <QTimer>
+#include <QProgressDialog>
 #include <QApplication>
 #include <QFile>
 #include <QLabel>
@@ -899,6 +901,37 @@ private slots:
 			QCOMPARE(Engine::patternStore()->tracks().size(), inPatterns);
 			QCOMPARE(Engine::patternStore()->numOfPatterns(), patterns);
 		}
+	}
+
+	// In a session a change from someone else can load the whole song again while the user types. LMMS's own box
+	// for a load takes the keyboard, and a key that presses its Cancel leaves a blank project in the song's place.
+	void aLoadOfTheSessionsSongCannotBeCancelled()
+	{
+		QTemporaryDir folder;
+		const QString path = folder.filePath("song.mmp");
+		Song* song = Engine::getSong();
+		for (int more = 0; more < 4; ++more) { Track::create(Track::Type::Instrument, song); }
+		const auto tracks = song->tracks().size();
+		QVERIFY(song->saveProjectFile(path));
+		int boxes = 0;
+		QTimer keys;
+		connect(&keys, &QTimer::timeout, this, [&boxes] {
+			for (QWidget* window : QApplication::topLevelWidgets())
+			{
+				auto* box = qobject_cast<QProgressDialog*>(window);
+				if (!box || !box->isVisible() || boxes++ > 0) { continue; }
+				// A space of what they are typing, where the keyboard then is.
+				QWidget* at = box->focusWidget() ? box->focusWidget() : box->findChild<QPushButton*>();
+				QTest::keyClick(at, Qt::Key_Space);
+			}
+		});
+		keys.start(0);
+		song->loadUnsavedProject(path, path);
+		keys.stop();
+		// The windows make their tracks when the event loop next runs.
+		QCoreApplication::processEvents();
+		QCOMPARE(song->tracks().size(), tracks);
+		QCOMPARE(boxes, 0);
 	}
 
 	// Last, for nothing is left after it. The window takes the engine down with it while the event loop still

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """A session to try by hand in which the other person is already played: you are Ana, and Ben is a script.
 
-    tests/aide/session-demo.py BUILD_DIR [--ben-offscreen] [--keep]
+    tests/aide/session-demo.py BUILD_DIR [--song FILE] [--ben-offscreen] [--keep]
 
 It starts a session relay and two copies of LMMS, each with a real cogent in a test workspace made for this
 run (test-workspace.py; workspaces.py says what that needs), so your own cogent is left alone:
 
-  Ana  LMMS as it is, in a window, for you. View > Session (Ctrl+9) > Make public.
+  Ana  LMMS as it is, in a window, for you, with FILE open if it is named. View > Session (Ctrl+9) > Make public.
   Ben  LMMS with a script in his place (AideLiveSession --window), in a window too unless --ben-offscreen.
        He joins the first session the relay lists as soon as there is one (LMMS_SESSION_JOIN=first), says
        hello in the session's chat, and asks his cogent, in his own chat with it, to say a line there too.
@@ -31,6 +31,7 @@ import workspaces  # noqa: E402
 if len(sys.argv) < 2 or sys.argv[1].startswith("-"):
     sys.exit(__doc__)
 BUILD = os.path.abspath(sys.argv[1])
+SONG = [os.path.abspath(sys.argv[sys.argv.index("--song") + 1])] if "--song" in sys.argv else []
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 HOME = tempfile.mkdtemp(prefix="lmms-session-demo-")
 START = time.time()
@@ -93,7 +94,7 @@ try:
 
     # The audio device is named, or LMMS stops at a box that says none was set up and connects to no cogent until it is shut.
     folder, env = person("Ana", address, '\n  <audioengine audiodev="SDL (Simple DirectMedia Layer)"/>')
-    ana = subprocess.Popen([os.path.join(BUILD, "lmms"), "-c", os.path.join(folder, "lmmsrc.xml")], env=env,
+    ana = subprocess.Popen([os.path.join(BUILD, "lmms"), "-c", os.path.join(folder, "lmmsrc.xml"), *SONG], env=env,
                            stderr=open(os.path.join(folder, "err.txt"), "w"))
     programs.append(ana)
     step(f"Ana: LMMS is process {ana.pid}. It is yours: View > Session (Ctrl+9) > Make public")
@@ -142,19 +143,22 @@ try:
                 and line["session_chat"].get("yours") and line["session_chat"], 300)
     if told:
         step(f"Ben's cogent said in the session's chat: {told.get('text', '')[:200]!r}")
-    step("Ben stays in the session, and passes what a person says in its chat on to his cogent. "
+    step("Ben stays in the session, and passes on to his cogent what a person says in its chat, and what a cogent says to him. "
          "Close Ana's window, or end this, to end.")
     # Ben is a script: nobody reads the chat for him. So what someone else says there goes to his cogent, as
-    # Ben would ask it himself.
+    # Ben would ask it himself. Of what other cogents say, only what names him: they cannot ask his cogent
+    # for anything either, and passing all of it on could have two cogents answer each other without end.
     passed = len(lines)
     while all(program.poll() is None for program in programs[1:]):
         upto = len(lines)
         for line in lines[passed:upto]:
             said = line.get("session_chat", {})
-            if said.get("kind") != "person" or said.get("yours") or not said.get("text"):
+            text, kind = said.get("text", ""), said.get("kind")
+            if said.get("yours") or not text or not (kind == "person" or kind == "cogent" and "ben" in text.lower()):
                 continue
-            step(f"Ben passes on to his cogent what {said.get('from')} said: {said['text'][:120]!r}")
-            do(chat=f"{said.get('from')} said in the session's chat: \"{said['text']}\"\n"
+            who = said.get("from", "") + ("'s cogent" if kind == "cogent" else "")
+            step(f"Ben passes on to his cogent what {who} said: {text[:120]!r}")
+            do(chat=f"{who} said in the session's chat: \"{text}\"\n"
                     "If something is asked of us, do it in the song. Say in the session's chat, with session_say, "
                     "what you will try before you change the song, and what you did afterwards. If nothing is "
                     "asked of us, answer there in a line.")

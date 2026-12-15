@@ -284,6 +284,9 @@ public:
 		Engine::audioEngine()->clearNewPlayHandles();
 	}
 
+	//! Whether the load going on is of a song that is not the user's own file, such as a session's: see `loadUnsavedProject`.
+	bool isLoadingUnsaved() const { return m_loadingUnsaved; }
+
 	bool isCancelled()
 	{
 		return m_isCancelled;

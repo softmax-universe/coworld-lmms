@@ -114,7 +114,9 @@ void TrackContainer::loadSettings( const QDomElement & _this )
 
 	static QProgressDialog * pd = nullptr;
 	bool was_null = ( pd == nullptr );
-	if (!journalRestore && gui::getGUI() != nullptr)
+	// A song that comes from a session loads without the box: the user did not ask for the load, the box would take
+	// the keyboard from whatever they are typing in, and its Cancel would leave a blank project in the song's place.
+	if (!journalRestore && gui::getGUI() != nullptr && !Engine::getSong()->isLoadingUnsaved())
 	{
 		if( pd == nullptr )
 		{
