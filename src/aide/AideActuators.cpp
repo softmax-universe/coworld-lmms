@@ -251,6 +251,11 @@ AideResult setSteps(Args args)
 
 } // namespace
 
+void aideRemoveTrack(Track* track)
+{
+	removeTrack(track);
+}
+
 void registerAideActuators(AideSurface& surface)
 {
 	// Controls: every knob, fader, switch and list in the program.

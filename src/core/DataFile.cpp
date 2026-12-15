@@ -298,10 +298,12 @@ QString DataFile::nameWithExtension( const QString & _fn ) const
 
 
 
+bool DataFile::s_keepIds = false;
+
 void DataFile::write( QTextStream & _strm )
 {
-	if( type() == Type::SongProject || type() == Type::SongProjectTemplate
-					|| type() == Type::InstrumentTrackSettings )
+	if (!s_keepIds && (type() == Type::SongProject || type() == Type::SongProjectTemplate
+					|| type() == Type::InstrumentTrackSettings))
 	{
 		cleanMetaNodes( documentElement() );
 	}

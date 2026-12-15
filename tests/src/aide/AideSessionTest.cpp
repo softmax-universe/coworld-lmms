@@ -28,6 +28,7 @@
 #include <QtTest>
 
 #include "AideSession.h"
+#include "AideSessionRelay.h"
 #include "AideSurface.h"
 #include "AideTestCogent.h"
 #include "Engine.h"
@@ -126,6 +127,8 @@ private slots:
 		Engine::projectJournal()->setJournalling(true);
 		m_surface = new AideSurface(this);
 		m_session = new AideSession(m_surface);
+		registerAideSensors(*m_surface);
+		registerAideActuators(*m_surface);
 		registerAideSession(*m_surface, *m_session);
 		m_surface->start();
 		QVERIFY(m_cogent->greeted());
@@ -143,8 +146,10 @@ private slots:
 
 	void aSessionIsPrivateUntilItIsMadePublic()
 	{
-		QCOMPARE(m_cogent->registered("sensors"), (QStringList{"session", "session_chat", "project_file"}));
-		QCOMPARE(m_cogent->registered("actuators"), (QStringList{"session_say", "load_project_file"}));
+		QCOMPARE(m_cogent->registered("sensors").mid(m_cogent->registered("sensors").size() - 3),
+			(QStringList{"session", "session_chat", "project_file"}));
+		QCOMPARE(m_cogent->registered("actuators").mid(m_cogent->registered("actuators").size() - 2),
+			(QStringList{"session_say", "load_project_file"}));
 		QTRY_COMPARE(m_cogent->newest("session"), (QJsonObject{{"mode", "private"}, {"you", "Ana"}}));
 		QCOMPARE(m_session->members().size(), 0);
 		// Nobody to say it to.
@@ -414,6 +419,132 @@ private slots:
 		QCOMPARE(m_session->mode(), AideSession::Mode::Private);
 		m_session->join("not an address");
 		QCOMPARE(failures.size(), 3);
+	}
+
+	void aRelayACodeAKeyAndTheSongInParts()
+	{
+		AideSessionRelay relay;
+		QVERIFY(relay.listen(QHostAddress::LocalHost, 0));
+		const QUrl at(QString("ws://127.0.0.1:%1").arg(relay.port()));
+		m_session->setRelay(at.toString());
+		const auto parts = [](const QJsonObject& frame) {
+			QStringList list;
+			for (const auto& each : frame.value("parts").toArray()) { list.append(each.toString()); }
+			return list;
+		};
+		const auto trackNames = [this]() {
+			QStringList names;
+			for (const auto& each : pulled("project").value("tracks").toArray()) { names.append(each.toObject().value("name").toString()); }
+			return names;
+		};
+
+		QString why;
+		QVERIFY2(m_session->publish("Keys", &why), qPrintable(why));
+		QTRY_VERIFY(!m_session->code().isEmpty());
+		QCOMPARE(relay.rooms(), 1);
+		QTRY_COMPARE(m_cogent->newest("session").value("code").toString(), m_session->code());
+
+		// The owner's own address is no use without its key.
+		{
+			QUrl bare(m_session->address());
+			QVERIFY(bare.hasQuery());
+			bare.setQuery(QString());
+			Peer stranger;
+			QWebSocket socket;
+			stranger.hold(&socket);
+			// It is shut as soon as it opens.
+			QSignalSpy shut(&socket, &QWebSocket::disconnected);
+			socket.open(bare);
+			QTRY_COMPARE(shut.size(), 1);
+			QVERIFY(stranger.frames.isEmpty());
+		}
+
+		// Anyone who asks the relay is told of the session, and its code lets them in.
+		Peer guest;
+		QWebSocket socket;
+		guest.hold(&socket);
+		socket.open(at);
+		QTRY_COMPARE(socket.state(), QAbstractSocket::ConnectedState);
+		guest.send({{"type", "list"}});
+		const QJsonArray sessions = guest.next("sessions").value("sessions").toArray();
+		QCOMPARE(sessions.size(), 1);
+		QCOMPARE(sessions.at(0).toObject().value("title").toString(), QString("Keys"));
+		QCOMPARE(sessions.at(0).toObject().value("owner").toString(), QString("Ana"));
+		QCOMPARE(sessions.at(0).toObject().value("code").toString(), m_session->code());
+		guest.send({{"type", "enter"}, {"code", "NOSUCH"}});
+		guest.next("no_session");
+		guest.send({{"type", "enter"}, {"code", m_session->code()}});
+		guest.next("entered");
+		guest.send({{"type", "join"}, {"name", "Ben"}});
+		const QJsonObject welcome = guest.next("welcome");
+		const int first = welcome.value("rev").toInt();
+		const QString song = unpacked(welcome.value("project"));
+		// The song that travels says which track is which.
+		QVERIFY(song.contains("<journallingObject"));
+		QTRY_COMPARE(m_cogent->newest("session").value("members").toArray().size(), 2);
+
+		// The owner is told which parts of the song a change is in.
+		userSetsTempo(101);
+		QJsonObject state = guest.next("state");
+		QCOMPARE(state.value("rev").toInt(), first + 1);
+		QCOMPARE(parts(state), QStringList{"head"});
+		QVERIFY(actuate("add_track", {{"type", "instrument"}, {"name", "Pads"}}).contains("result"));
+		state = guest.next("state");
+		QCOMPARE(state.value("rev").toInt(), first + 2);
+		QVERIFY2(parts(state).contains("order") && !parts(state).contains("head") && !parts(state).contains("*"),
+			qPrintable(parts(state).join(" ")));
+		const QString withPads = unpacked(state.value("project"));
+
+		// A guest who changed the mixer from a song two revisions old: nobody touched the mixer since, so it
+		// stands, and so do the tempo and the track that came meanwhile.
+		const int volume = song.indexOf("volume=\"", song.indexOf("<mixerchannel")) + 8;
+		QVERIFY(volume > 8);
+		const QString quieter = song.left(volume) + "0.5" + song.mid(song.indexOf('"', volume));
+		QVERIFY(quieter != song);
+		const qint64 edits = Engine::projectJournal()->editCount();
+		guest.send({{"type", "propose"}, {"base", first}, {"project", packed(quieter)}, {"parts", QJsonArray{"mixer"}}});
+		QCOMPARE(guest.next("accepted").value("rev").toInt(), first + 3);
+		QCOMPARE(tempo(), 101);
+		QVERIFY(trackNames().contains("Pads"));
+		QVERIFY(m_session->projectXml().contains(QRegularExpression(R"lit(<mixerchannel[^>]*\bvolume="0\.5")lit")));
+		// Taking it in is no edit of the owner's, and makes no further revision.
+		QCOMPARE(Engine::projectJournal()->editCount(), edits);
+		QTest::qWait(4000);
+		QCOMPARE(m_cogent->newest("session").value("revision").toInt(), first + 3);
+
+		// The tempo from that old song does not: the owner set the tempo since.
+		guest.send({{"type", "propose"}, {"base", first}, {"project", packed(atTempo(song, 64))}, {"parts", QJsonArray{"head"}}});
+		const QJsonObject rejected = guest.next("rejected");
+		QCOMPARE(rejected.value("rev").toInt(), first + 3);
+		QCOMPARE(tempo(), 101);
+		// From the current song it does, and the track is not loaded again: it is the same track.
+		const QJsonArray before = pulled("project").value("tracks").toArray();
+		guest.send({{"type", "propose"}, {"base", first + 3}, {"project", packed(atTempo(unpacked(rejected.value("project")), 64))},
+			{"parts", QJsonArray{"head"}}});
+		QCOMPARE(guest.next("accepted").value("rev").toInt(), first + 4);
+		QTRY_COMPARE(tempo(), 64);
+		QCOMPARE(pulled("project").value("tracks").toArray(), before);
+		Q_UNUSED(withPads);
+
+		// A session that is not listed is still joined by its code.
+		m_session->makePrivate();
+		QTRY_COMPARE(relay.rooms(), 0);
+		QVERIFY2(m_session->publish("Quiet", &why, false), qPrintable(why));
+		QTRY_VERIFY(!m_session->code().isEmpty());
+		Peer other;
+		QWebSocket second;
+		other.hold(&second);
+		second.open(at);
+		QTRY_COMPARE(second.state(), QAbstractSocket::ConnectedState);
+		other.send({{"type", "list"}});
+		QCOMPARE(other.next("sessions").value("sessions").toArray().size(), 0);
+		other.send({{"type", "enter"}, {"code", m_session->code()}});
+		other.next("entered");
+		other.send({{"type", "join"}, {"name", "Cy"}});
+		QCOMPARE(other.next("welcome").value("session").toObject().value("title").toString(), QString("Quiet"));
+		m_session->makePrivate();
+		QTRY_COMPARE(second.state(), QAbstractSocket::UnconnectedState);
+		m_session->setRelay(QString());
 	}
 };
 

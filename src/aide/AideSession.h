@@ -30,6 +30,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
+#include <QSet>
 #include <QObject>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -128,7 +129,8 @@ public:
 	bool say(const QString& text, const QString& kind = "person");
 
 	//! The project as it is now, in the form it is saved in: XML. Empty when it could not be written.
-	QString projectXml();
+	//! With `withIds` each object's id is in it, as a session sends the song.
+	QString projectXml(bool withIds = false);
 	//! Replaces the project with this one. False when `xml` is not a project.
 	bool loadProjectXml(const QString& xml, const QString& fileName);
 
@@ -155,12 +157,15 @@ private:
 		QString from; //!< The guest's link.
 		int base;
 		QString content;
+		QSet<QString> parts; //!< The parts of the song the guest changed, or empty for all of it.
 	};
 
 	void tick();
 	bool idle() const;
 	bool readLocal(QString& content);
 	bool replaceSong(const QString& content);
+	bool applyParts(const QString& content, const QSet<QString>& parts);
+	void rebase();
 	void newRevision(const QString& content, const QString& by);
 	void take(const Proposal& proposal);
 
@@ -199,6 +204,8 @@ private:
 	//! What an address must carry to be let in.
 	QString m_key;
 	QList<Proposal> m_proposals;
+	//! The parts of the song each of the last revisions changed. `*` is all of it.
+	QHash<int, QSet<QString>> m_changes;
 	int m_guestCount = 0;
 
 	// The guest's side.
@@ -217,9 +224,15 @@ private:
 	QString m_joinFile;
 	//! Why the owner said the session ended.
 	QString m_ended;
-	//! What this copy proposed and has no answer to yet.
+	//! The parts the songs that arrived since the last load changed, and whether one of them must be loaded whole.
+	QSet<QString> m_arrivedParts;
+	bool m_arrivedWhole = false;
+	//! What this copy proposed and has no answer to yet, and whether a song was taken in since.
 	QString m_proposed;
 	bool m_waiting = false;
+	bool m_tookSince = false;
+	//! Parts changed here that the session's song does not have yet, though `m_synced` does.
+	QSet<QString> m_ahead;
 
 	// Telling a change of the song. Everything is compared without the windows' places, which are each copy's own.
 	QString m_synced;   //!< The song as the session has it.

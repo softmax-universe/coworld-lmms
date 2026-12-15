@@ -91,6 +91,32 @@ class Copy:
             return all(self.session.get(key) == value for key, value in wanted.items())
         self.wait(held, what or f"for {wanted}")
 
+    def project(self):
+        """The whole project, as a pull of it answers."""
+        seen = len(self.lines)
+        self.do(project=True)
+        self.wait(lambda: any("project" in line for line in self.lines[seen:]), "for its project")
+        return next(line["project"] for line in self.lines[seen:] if "project" in line)
+
+    def ids(self):
+        """Every id in the project, by where it is: the tracks' and the knobs'."""
+        found = {}
+
+        def walk(value, where):
+            if isinstance(value, dict):
+                if "id" in value:
+                    found[where] = value["id"]
+                for key, inner in value.items():
+                    walk(inner, f"{where}/{key}")
+            elif isinstance(value, list):
+                for index, inner in enumerate(value):
+                    walk(inner, f"{where}/{inner.get('name', index) if isinstance(inner, dict) else index}#{index}")
+        walk(self.project(), "")
+        return found
+
+    def tracks(self):
+        return {track["name"]: track["id"] for track in self.project()["tracks"]}
+
     def people(self):
         return sorted(member["name"] for member in self.session.get("members", []))
 
@@ -132,7 +158,12 @@ try:
     ben.has(tempo=122, revision=3)
     step("At rest the session stayed at its revision")
 
-    # Both at once: the owner's stands.
+    # A track is the same track in every copy, and a knob keeps its id when a song is taken in.
+    assert ana.tracks() == ben.tracks(), (ana.tracks(), ben.tracks())
+    before = ben.ids()
+    assert len(before) > 50, len(before)
+
+    # Both at once, the same part of the song: the owner's stands.
     ana.do(tempo=90)
     ben.do(tempo=95)
     ana.has(tempo=90)
@@ -140,7 +171,28 @@ try:
     time.sleep(3)
     ana.has(tempo=90)
     ben.has(tempo=90, revision=ana.session["revision"])
-    step(f"Two changes at once: the owner's stood, at revision {ana.session['revision']}")
+    step(f"Two changes to the tempo at once: the owner's stood, at revision {ana.session['revision']}")
+    # Ben's song was loaded whole for that, and everything in it still has the id it had.
+    after = ben.ids()
+    assert after == before, sorted(key for key in before if after.get(key) != before[key])[:5]
+    step(f"All {len(before)} ids in the guest's project are what they were before the song was loaded again")
+
+    # Both at once, different parts of the song: both stand, and nothing is loaded again.
+    ben.do(tempo=77)
+    ana.do(track="Pads")
+    ana.has(tempo=77)
+    ben.has(tempo=77)
+    ana.wait(lambda: "Pads" in ana.tracks(), "to keep her new track")
+    ben.wait(lambda: "Pads" in ben.tracks(), "for Ana's new track")
+    assert ana.tracks() == ben.tracks(), (ana.tracks(), ben.tracks())
+    kept = ben.ids()
+    assert all(kept.get(key) == value for key, value in before.items()), "ids changed"
+    time.sleep(4)
+    ana.has(tempo=77, revision=ben.session["revision"])
+    step("A tempo by the guest and a new track by the owner at once: both stood")
+    # And two guests' changes to different parts, sent from the same revision.
+    ana.do(tempo=90)
+    ben.has(tempo=90)
 
     ana.do(say="Trying it slower.")
     ben.wait(lambda: any(m["text"] == "Trying it slower." and m["from"] == "Ana" and m["kind"] == "person" and not m["yours"]

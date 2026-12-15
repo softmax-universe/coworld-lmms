@@ -1023,6 +1023,14 @@ void Song::createNewProjectFromTemplate( const QString & templ )
 
 
 
+void Song::loadHead(const QDomElement& head)
+{
+	m_tempoModel.loadSettings(head, "bpm");
+	m_timeSigModel.loadSettings(head, "timesig");
+	m_masterVolumeModel.loadSettings(head, "mastervol");
+	m_masterPitchModel.loadSettings(head, "masterpitch");
+}
+
 void Song::loadUnsavedProject(const QString& contents, const QString& fileName)
 {
 	m_loadingUnsaved = true;
@@ -1140,8 +1148,9 @@ void Song::loadProject( const QString & fileName )
 					n += nd.toElement().elementsByTagName("patterntrack").at(0)
 						.toElement().firstChildElement().childNodes().count();
 				}
-				nd=nd.nextSibling();
 			}
+			// Past whatever it is: a container that travels in a session also holds its own id.
+			nd=nd.nextSibling();
 		}
 	}
 

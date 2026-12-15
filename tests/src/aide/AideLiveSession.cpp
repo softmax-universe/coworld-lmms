@@ -39,6 +39,7 @@
 //   {"leave": true}                      the user leaves the session they joined
 //   {"say": "text"}                      the user writes in the session's chat
 //   {"tempo": 140}                       the user sets the tempo
+//   {"track": "Pads"}                    the user adds an instrument track with this name
 //   {"session": true}                    print where the session stands
 //
 // With `--window` it is LMMS with its whole window, drawn on no screen, and
@@ -109,6 +110,7 @@
 #include "ProjectJournal.h"
 #include "Song.h"
 #include "SongEditor.h"
+#include "Track.h"
 #include "TrackView.h"
 
 using namespace lmms;
@@ -418,6 +420,14 @@ int main(int argc, char** argv)
 			Engine::getSong()->tempoModel().addJournalCheckPoint();
 			Engine::getSong()->tempoModel().setValue(command.value("tempo").toInt());
 			say({{"tempo", Engine::getSong()->getTempo()}});
+		}
+		else if (command.contains("track"))
+		{
+			// As the song editor's menu does it: a checkpoint of the song, then the track.
+			Engine::getSong()->addJournalCheckPoint();
+			Track* track = Track::create(Track::Type::Instrument, Engine::getSong());
+			track->setName(command.value("track").toString());
+			say({{"track", static_cast<qint64>(track->id())}});
 		}
 		else if (command.contains("session")) { saySession(); }
 		else if (command.contains("set")) { say({{"set", userSets(command.value("set").toObject())}}); }

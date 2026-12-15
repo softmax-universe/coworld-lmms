@@ -35,7 +35,7 @@ Sign-in is the SDK's: LMMS uses the credential that `softmax login` saved in `~/
 | `LMMS_AIDE=0` | Do not connect. |
 | `LMMS_AIDE_WORKSHOP=0` | Do not let the cogent change LMMS's own source. See [Changing LMMS itself](#changing-lmms-itself). |
 | `AIDE_COWORLD`, `AIDE_LEAGUE` | The Softmax coworld, and the league in it, that this copy of LMMS is a client of. They are sent as `hello.coworld`. Without them LMMS says it is no coworld. |
-| `LMMS_SESSION_NAME`, `LMMS_SESSION_PORT`, `LMMS_SESSION_HOST`, `LMMS_SESSION_DIR` | The session's: see [aide-session.md](aide-session.md). |
+| `LMMS_SESSION_NAME`, `LMMS_SESSION_PORT`, `LMMS_SESSION_HOST`, `LMMS_SESSION_DIR`, `LMMS_SESSION_RELAY` | The session's: see [aide-session.md](aide-session.md). |
 | `SOFTMAX_TOKEN`, `SOFTMAX_API_URL` | The SDK's: another credential, another Softmax server. |
 | `AIDE_WORKSPACE_ID` | The SDK's: a workspace to connect to without looking one up. |
 | `AIDE_RELAY_URL` | The SDK's: a relay to connect to in place of Softmax's. |
@@ -65,7 +65,8 @@ behind it, or the SDK's test peer, which is both in one process and which the te
 | `src/aide/AidePoint.cpp` | What the cogent shows the user: `show`, `point_at` and the mark it draws, and the `interface` sensor. |
 | `src/aide/AideWorkshop.{h,cpp}` | The `workshop` sensor and `change_app` and `restart_app`: the cogent changes LMMS's own source, and LMMS builds it. |
 | `src/aide/AideSession.{h,cpp}` | The session: several copies of LMMS, each with its person and cogent, on one song. What the cogent has of it. See [aide-session.md](aide-session.md). |
-| `src/aide/AideSessionView.{h,cpp}` | The session's window: make it public, join, fork, leave, and its chat. |
+| `src/aide/AideSessionView.{h,cpp}` | The session's window: make it public, the list of public sessions, join, fork, leave, and its chat. |
+| `src/aide/AideSessionRelay.{h,cpp}` | The relay that lists sessions and carries them, so an owner needs no open port. `tests/src/aide/LmmsSessionRelay.cpp` runs one. |
 | `src/aide/AideDescribe.{h,cpp}` | The project as JSON. |
 | `src/aide/AideChatView.{h,cpp}` | The chat window. It draws the chat the SDK keeps. |
 
@@ -135,7 +136,7 @@ sensors and actuators together.
 | `interface` | | yes | The tools of each window's toolbar by the names on them, and LMMS's menus with their items and keys. Argument `window` for one window's tools. |
 | `audio` | | yes | Some bars of one mixer channel, or of the master, rendered off-line: Ogg Vorbis (or WAV) as base64, with the peak and RMS level of each side. Arguments `mixer_channel`, `bars`, `format`, `bitrate`. At most 60 seconds and 700,000 bytes. |
 
-| `session` | state, 250 ms | | Who works on the song: `mode` (`private`, `public`, `joining`, `joined`), and in a session its `title`, `address`, `owner`, `members`, `revision` and who changed the song last. |
+| `session` | state, 250 ms | | Who works on the song: `mode` (`private`, `public`, `joining`, `joined`), and in a session its `title`, `address`, `code`, `owner`, `members`, `revision` and who changed the song last. |
 | `session_chat` | events, 250 ms | yes | The session's chat, which every person and cogent in it reads and writes. Pulled, the messages so far, or those after `after_seq`. |
 | `project_file` | | yes | The whole project as a file for the cogent to keep in its own workspace: `base64` of an .mmpz, or with `{"format": "mmp"}` the XML as text. |
 
@@ -348,7 +349,7 @@ session's chat, forks, and how a cogent keeps project files in its own workspace
 
 ## Tests
 
-`AideSessionTest` and `tests/aide/session-pair.py` are the session's, and [aide-session.md](aide-session.md)
+`AideSessionTest`, `tests/aide/session-pair.py` and `tests/aide/session-cogents.mjs` are the session's, and [aide-session.md](aide-session.md)
 says what they check.
 
 `tests/src/aide/AideSurfaceTest.cpp`, `tests/src/aide/AideViewTest.cpp` and `tests/src/aide/AideWorkshopTest.cpp`
