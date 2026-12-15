@@ -58,6 +58,8 @@ public slots:
 
 
 private:
+	void removeViewsForPattern();
+
 	PatternTrack* m_patternTrack;
 	TrackLabelButton * m_trackLabel;
 } ;

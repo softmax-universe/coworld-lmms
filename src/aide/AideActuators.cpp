@@ -337,7 +337,8 @@ void registerAideActuators(AideSurface& surface)
 		"plugin (name one with `instrument`, from the `library` sensor; without one the track is silent until "
 		"`load_instrument`). A `sample` track holds audio files. An `automation` track holds automation clips. A "
 		"`pattern` track in the song is a new pattern of the pattern editor. With `in` set to `patterns`, the "
-		"track is added to the pattern editor, where it gets one row of steps for each pattern.",
+		"track is added to the pattern editor, where it gets one row of steps for each pattern. `undo` does not "
+		"take the track away again: `remove_track` does.",
 		{{"type", choice("The kind of track.", {"instrument", "sample", "automation", "pattern"})},
 			{"name", optional(text("The track's name."))},
 			{"instrument", optional(text("For an instrument track: the plugin to load."))},
@@ -355,7 +356,9 @@ void registerAideActuators(AideSurface& surface)
 			if (kind == Track::Type::Pattern && inPatterns) { return aideInvalid("A pattern track belongs to the song."); }
 			if (!plugin.isEmpty() && !hasInstrument(plugin)) { return aideInvalid(QString("LMMS has no instrument plugin named %1. The `library` sensor lists them.").arg(plugin)); }
 			TrackContainer* container = inPatterns ? static_cast<TrackContainer*>(Engine::patternStore()) : Engine::getSong();
-			container->addJournalCheckPoint();
+			// No undo step, here or where a track is removed or copied, as LMMS takes none when the user
+			// does it. The only step there is to take is one of all the container's tracks, and undoing
+			// that clears them and makes each again: the patterns lose their steps on the way.
 			Track* track = Track::create(kind, container);
 			if (auto* instrument = dynamic_cast<InstrumentTrack*>(track); instrument && !plugin.isEmpty())
 			{
@@ -365,24 +368,23 @@ void registerAideActuators(AideSurface& surface)
 			return AideResult(aide::describeTrack(track, AideDetail::Everything));
 		});
 
-	surface.addActuator("remove_track", "Removes a track and everything on it.",
+	surface.addActuator("remove_track", "Removes a track and everything on it. `undo` does not bring it back.",
 		{{"id", id("The track's id.")}},
 		[](Args args) {
 			AideResult error;
 			auto* track = find<Track>(args, "id", "a track", error);
 			if (!track) { return error; }
-			track->trackContainer()->addJournalCheckPoint();
 			removeTrack(track);
 			return AideResult();
 		});
 
-	surface.addActuator("clone_track", "Copies a track, with its instrument, settings and clips, and answers with the copy.",
+	surface.addActuator("clone_track", "Copies a track, with its instrument, settings and clips, and answers with the copy. `undo` does not take the "
+		"copy away again: `remove_track` does.",
 		{{"id", id("The track's id.")}},
 		[](Args args) {
 			AideResult error;
 			auto* track = find<Track>(args, "id", "a track", error);
 			if (!track) { return error; }
-			track->trackContainer()->addJournalCheckPoint();
 			return AideResult(aide::describeTrack(track->clone(), AideDetail::Everything));
 		});
 

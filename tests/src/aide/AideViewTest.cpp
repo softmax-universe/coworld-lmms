@@ -59,7 +59,9 @@
 #include "ModelView.h"
 #include "Note.h"
 #include "NotePlayHandle.h"
+#include "PatternEditor.h"
 #include "PatternStore.h"
+#include "PatternTrack.h"
 #include "PianoRoll.h"
 #include "ProjectJournal.h"
 #include "Song.h"
@@ -783,6 +785,120 @@ private slots:
 	{
 		// It is pushed whole each time, so it must stay far below what a frame may hold.
 		QVERIFY(QJsonDocument(view()).toJson(QJsonDocument::Compact).size() < 8000);
+	}
+
+	// The patterns as the pattern editor numbers them: each one a track of the song that is alive.
+	static bool patternsAreWhole()
+	{
+		const auto& tracks = Engine::getSong()->tracks();
+		for (int pattern = 0; pattern < Engine::patternStore()->numOfPatterns(); ++pattern)
+		{
+			Track* track = PatternTrack::findPatternTrack(pattern);
+			if (!track || std::find(tracks.begin(), tracks.end(), track) == tracks.end()) { return false; }
+		}
+		return true;
+	}
+
+	// A row of the song editor and of the pattern editor for each track, and for nothing else.
+	static bool rowsAreTheTracks()
+	{
+		QApplication::sendPostedEvents();
+		QApplication::processEvents();
+		const auto same = [](TrackContainerView* rows, TrackContainer* container) {
+			if (rows->trackViews().size() != qsizetype(container->tracks().size())) { return false; }
+			for (TrackView* row : rows->trackViews())
+			{
+				const auto& tracks = container->tracks();
+				if (std::find(tracks.begin(), tracks.end(), row->getTrack()) == tracks.end()) { return false; }
+			}
+			return true;
+		};
+		return same(getGUI()->songEditor()->m_editor, Engine::getSong())
+			&& same(getGUI()->patternEditor()->m_editor, Engine::patternStore());
+	}
+
+	// The last tests: they undo.
+
+	// Undo after the cogent adds, copies and removes tracks. It once put the whole song back as it was
+	// before, by clearing it and making every track again: the patterns lost their steps, and LMMS
+	// crashed in the pattern editor's list of patterns.
+	void undoAfterTheCogentsTracksLeavesThePatterns()
+	{
+		Song* song = Engine::getSong();
+		ProjectJournal* journal = Engine::projectJournal();
+		if (!song->countTracks(Track::Type::Pattern)) { actuate("add_track", {{"type", "pattern"}}); }
+		const QJsonObject row = actuate("add_track", {{"type", "instrument"}, {"in", "patterns"}, {"name", "Steps"}});
+		auto* steps = dynamic_cast<Track*>(aide::objectOf(row.value("id")));
+		QVERIFY(steps);
+		auto* first = dynamic_cast<MidiClip*>(steps->getClip(0));
+		QVERIFY(first);
+		first->addNote(Note(TimePos(48), TimePos(0), 60), false);
+
+		const QJsonObject fill = actuate("add_track", {{"type", "pattern"}, {"name", "Fill"}});
+		QVERIFY(fill.value("id").toInteger());
+		const QJsonObject copy = actuate("clone_track", {{"id", fill.value("id")}});
+		QVERIFY(copy.value("id").toInteger());
+		QVERIFY(m_cogent->act("remove_track", {{"id", copy.value("id")}}).contains("result"));
+		QVERIFY(rowsAreTheTracks());
+		QVERIFY(patternsAreWhole());
+		const auto tracks = song->tracks().size();
+		const int patterns = Engine::patternStore()->numOfPatterns();
+
+		// As Edit > Undo and Edit > Redo do.
+		for (int times = 0; times < 4 && journal->canUndo(); ++times)
+		{
+			journal->undo();
+			QVERIFY(patternsAreWhole());
+			QVERIFY(rowsAreTheTracks());
+		}
+		while (journal->canRedo())
+		{
+			journal->redo();
+			QVERIFY(patternsAreWhole());
+			QVERIFY(rowsAreTheTracks());
+		}
+		// The tracks are as the cogent left them: adding and removing a track is not undone, as it is not
+		// when the user does it. And the pattern has its step.
+		QCOMPARE(song->tracks().size(), tracks);
+		QCOMPARE(Engine::patternStore()->numOfPatterns(), patterns);
+		QCOMPARE(dynamic_cast<Track*>(aide::objectOf(row.value("id"))), steps);
+		QCOMPARE(steps->getClip(0), first);
+		QCOMPARE(int(first->notes().size()), 1);
+	}
+
+	// LMMS takes no undo step of a whole song or of the whole pattern editor, and neither does the
+	// cogent's surface now. Should one be taken, undoing it clears the tracks and makes them again, and
+	// the window has to live through that: each pattern is a track that is there, and each row is a track's.
+	void aWholeContainerIsPutBackUnderTheWindow()
+	{
+		ProjectJournal* journal = Engine::projectJournal();
+		while (Engine::getSong()->countTracks(Track::Type::Pattern) < 2) { actuate("add_track", {{"type", "pattern"}}); }
+		if (Engine::patternStore()->tracks().empty()) { actuate("add_track", {{"type", "instrument"}, {"in", "patterns"}}); }
+		QVERIFY(rowsAreTheTracks());
+		// A step in the second pattern, to see that the patterns come back with what they held.
+		auto* second = dynamic_cast<MidiClip*>(Engine::patternStore()->tracks().front()->getClip(1));
+		QVERIFY(second);
+		second->addNote(Note(TimePos(48), TimePos(96), 60), false);
+		const auto notes = second->notes().size();
+		const auto same = [&] {
+			auto* now = dynamic_cast<MidiClip*>(Engine::patternStore()->tracks().front()->getClip(1));
+			return patternsAreWhole() && rowsAreTheTracks() && now && now->notes().size() == notes;
+		};
+		for (TrackContainer* container : {static_cast<TrackContainer*>(Engine::getSong()),
+			static_cast<TrackContainer*>(Engine::patternStore())})
+		{
+			const auto inSong = Engine::getSong()->tracks().size();
+			const auto inPatterns = Engine::patternStore()->tracks().size();
+			const int patterns = Engine::patternStore()->numOfPatterns();
+			container->addJournalCheckPoint();
+			journal->undo();
+			QVERIFY(same());
+			journal->redo();
+			QVERIFY(same());
+			QCOMPARE(Engine::getSong()->tracks().size(), inSong);
+			QCOMPARE(Engine::patternStore()->tracks().size(), inPatterns);
+			QCOMPARE(Engine::patternStore()->numOfPatterns(), patterns);
+		}
 	}
 };
 
