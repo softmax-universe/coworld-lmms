@@ -1,0 +1,215 @@
+/*
+ * AideSession.h - one song, worked on from several copies of LMMS
+ *
+ * Copyright (c) 2026 Softmax, Inc.
+ *
+ * This file is part of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ *
+ */
+
+#ifndef LMMS_AIDE_SESSION_H
+#define LMMS_AIDE_SESSION_H
+
+#include <QElapsedTimer>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QList>
+#include <QObject>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <functional>
+
+#include "lmms_export.h"
+
+class QWebSocket;
+class QWebSocketServer;
+
+namespace lmms
+{
+
+class AideSurface;
+
+/*! The session this copy of LMMS is in.
+ *
+ *  A session is private until its owner makes it public: only they and
+ *  their cogent work on the song. A public session is a server in the
+ *  owner's LMMS, which other copies of LMMS join, each with its own person
+ *  and cogent. Everyone has the whole song, and the owner's copy is the
+ *  one that counts.
+ *
+ *  The song travels whole. The owner's copy has a revision number. A copy
+ *  that changed the song proposes its whole project, naming the revision
+ *  it started from. The owner takes a proposal made from the current
+ *  revision, loads it and sends it to the others, and refuses one made
+ *  from an older revision by sending the current song back. The owner's own
+ *  changes are never proposals, so in a conflict the owner's stand.
+ *
+ *  The session also has a chat that every person and every cogent in it
+ *  reads and writes.
+ *
+ *  Publishing saves the project and then moves to a copy of it, so the
+ *  session works on a fork and the owner's file stays as it was. Leaving a
+ *  session keeps the song as it was at that moment, as a fork of one's own.
+ *
+ *  doc/aide-session.md has the frames.
+ */
+class LMMS_EXPORT AideSession : public QObject
+{
+	Q_OBJECT
+public:
+	enum class Mode
+	{
+		Private, //!< Only this copy of LMMS.
+		Public,  //!< This copy is the owner's: others join it.
+		Joining, //!< On the way into someone's session.
+		Joined   //!< In someone's session.
+	};
+
+	explicit AideSession(QObject* parent = nullptr);
+	~AideSession() override;
+
+	Mode mode() const { return m_mode; }
+	//! The session's name, the address others join it at, and the revision of the song this copy has.
+	const QString& title() const { return m_title; }
+	const QString& address() const { return m_address; }
+	int revision() const { return m_revision; }
+	//! Everyone in the session as `{id, name, owner}`, the owner first.
+	const QJsonArray& members() const { return m_members; }
+	//! The chat as `{seq, from, kind, text, at, yours}`, oldest first. `kind` is `person`, `cogent` or `session`.
+	const QJsonArray& messages() const { return m_messages; }
+	//! What this copy's person is called in a session.
+	QString name() const;
+	void setName(const QString& name);
+	//! Where the session stands, in words for the person.
+	QString status() const;
+	//! All of the above as the `session` sensor reports it.
+	QJsonObject describe() const;
+
+	/*! Makes the session public. The project is saved to its file if it has
+	 *  one, and then to a copy in the sessions folder, which is the project
+	 *  from then on. False, with `why`, when that or the server failed. */
+	bool publish(const QString& title = {}, QString* why = nullptr);
+	//! Ends a public session: the others are sent away with the song as it is, and this copy keeps it.
+	void makePrivate();
+	/*! Joins the public session at `address` (`host:port` or `ws://host:port`).
+	 *  The project here is replaced by the session's song. With `forkOnly`
+	 *  this copy leaves again as soon as it has the song, and with
+	 *  `thenPublish` it publishes that fork as a session of its own. */
+	void join(const QString& address, bool forkOnly = false, bool thenPublish = false);
+	//! Leaves someone's session. The song stays as it is here: a fork.
+	void leave();
+	//! Says something in the session's chat. False in a private session.
+	bool say(const QString& text, const QString& kind = "person");
+
+	//! The project as it is now, in the form it is saved in: XML. Empty when it could not be written.
+	QString projectXml();
+	//! Replaces the project with this one. False when `xml` is not a project.
+	bool loadProjectXml(const QString& xml, const QString& fileName);
+
+	//! Asked before the song is read or replaced: true while that would disturb LMMS.
+	void setBusy(std::function<bool()> busy) { m_busy = std::move(busy); }
+	//! Something may have changed the song: look soon.
+	void touch();
+
+signals:
+	//! Anything `describe` reports changed.
+	void changed();
+	//! A message joined the chat.
+	void messageAdded(const QJsonObject& message);
+	//! The song here was replaced by the session's, at this revision.
+	void songReplaced(int revision);
+	//! Joining or publishing did not work, or the session ended.
+	void failed(const QString& why);
+
+private:
+	struct Proposal
+	{
+		QWebSocket* from;
+		int base;
+		QString content;
+	};
+
+	void tick();
+	bool idle() const;
+	bool readLocal(QString& content);
+	bool replaceSong(const QString& content);
+	void newRevision(const QString& content, const QString& by);
+	void take(const Proposal& proposal);
+
+	void accepted(QWebSocket* socket);
+	void fromGuest(QWebSocket* socket, const QJsonObject& frame);
+	void guestLeft(QWebSocket* socket);
+	void fromOwner(const QJsonObject& frame);
+	void addMessage(const QJsonObject& message);
+	QJsonObject stamped(const QString& from, const QString& member, const QString& kind, const QString& text);
+	void tellMembers();
+	void toAll(const QJsonObject& frame, QWebSocket* except = nullptr);
+	void reset(Mode mode);
+
+	Mode m_mode = Mode::Private;
+	QString m_title, m_address, m_id, m_owner, m_changedBy;
+	//! This copy in the session: `owner`, or the id the owner gave it.
+	QString m_me;
+	int m_revision = 0;
+	QJsonArray m_members, m_messages;
+	int m_seq = 0;
+
+	// The owner's side.
+	QWebSocketServer* m_server = nullptr;
+	QHash<QWebSocket*, QJsonObject> m_guests; // Those that have said who they are.
+	QList<Proposal> m_proposals;
+	int m_guestCount = 0;
+
+	// The guest's side.
+	QWebSocket* m_socket = nullptr;
+	bool m_forkOnly = false, m_thenPublish = false;
+	//! The newest song the owner sent that is not loaded yet, and its revision.
+	QString m_arrived;
+	int m_arrivedRevision = -1;
+	QString m_arrivedBy;
+	//! The song as the owner sent it when it was last loaded here.
+	QString m_loaded;
+	//! The file name the session's song gets here when it is first loaded.
+	QString m_joinFile;
+	//! Why the owner said the session ended.
+	QString m_ended;
+	//! What this copy proposed and has no answer to yet.
+	QString m_proposed;
+	bool m_waiting = false;
+
+	// Telling a change of the song. Everything is compared without the windows' places, which are each copy's own.
+	QString m_synced;   //!< The song as the session has it.
+	QString m_seen;     //!< As it was at the last look: sent once it rests.
+	QString m_localXml; //!< As this copy last wrote it, with its windows' places.
+	bool m_settle = false;
+	bool m_wasPlaying = false;
+	int m_edits = -1;
+	QElapsedTimer m_sinceEdit, m_sinceLook;
+	QTimer m_timer;
+	QTemporaryDir m_folder;
+	std::function<bool()> m_busy;
+};
+
+//! Registers the session with the cogent: the `session` and `session_chat` sensors, `session_say`, and the
+//! project as a file the cogent can keep (`project_file`) and give back (`load_project_file`). In AideSession.cpp.
+void registerAideSession(AideSurface& surface, AideSession& session);
+
+} // namespace lmms
+
+#endif // LMMS_AIDE_SESSION_H

@@ -54,6 +54,7 @@ ProjectJournal::ProjectJournal() :
 
 void ProjectJournal::undo()
 {
+	++m_editCount;
 	while( !m_undoCheckPoints.isEmpty() )
 	{
 		CheckPoint c = m_undoCheckPoints.pop();
@@ -85,6 +86,7 @@ void ProjectJournal::undo()
 
 void ProjectJournal::redo()
 {
+	++m_editCount;
 	while( !m_redoCheckPoints.isEmpty() )
 	{
 		CheckPoint c = m_redoCheckPoints.pop();
@@ -123,6 +125,7 @@ void ProjectJournal::addJournalCheckPoint( JournallingObject *jo )
 	if( isJournalling() )
 	{
 		if (m_checkPointObserver) { m_checkPointObserver(jo); }
+		++m_editCount;
 		m_redoCheckPoints.clear();
 
 		DataFile dataFile( DataFile::Type::JournalData );

@@ -30,6 +30,17 @@
 //   {"project": true}                    print the whole project, as a pull of it answers
 //   {"quit": true}
 //
+// The session, which this copy has like any LMMS (doc/aide-session.md):
+//
+//   {"publish": "title"}                 the user makes the session public
+//   {"private": true}                    and private again
+//   {"join": "ws://host:port"}           the user joins someone's session
+//   {"fork": {"from": "ws://host:port", "public": false}}   takes a session's song and leaves; public: as a session of its own
+//   {"leave": true}                      the user leaves the session they joined
+//   {"say": "text"}                      the user writes in the session's chat
+//   {"tempo": 140}                       the user sets the tempo
+//   {"session": true}                    print where the session stands
+//
 // With `--window` it is LMMS with its whole window, drawn on no screen, and
 // the script has a mouse as well. A chat message then carries what the user
 // has in front of them, as the chat window sends it.
@@ -43,7 +54,8 @@
 //
 // and prints one JSON object per line: `connection` (the link, with `status`
 // in words), `chat` (each message as it joins the thread), `chat_state`,
-// `acted` (each action of the cogent's, with LMMS's answer), `pulled` (each
+// `session` (where the session stands, each time that changes), `session_chat`
+// (each message of the session's chat), `session_failed`, `acted` (each action of the cogent's, with LMMS's answer), `pulled` (each
 // pull of the cogent's, with LMMS's answer, and the size of audio in place of
 // the audio), `error` and `project`. After each `sweep_control` that LMMS
 // took it prints `swept`: the values the control went through. With a window
@@ -74,6 +86,7 @@
 #include <unistd.h>
 
 #include "AideDescribe.h"
+#include "AideSession.h"
 #include "AideSurface.h"
 #include "AutomatableModel.h"
 #include "AutomationEditor.h"
@@ -252,6 +265,13 @@ int main(int argc, char** argv)
 		found = own.get();
 	}
 	AideSurface& surface = *found;
+	// The window makes its session too.
+	AideSession* session = surface.findChild<AideSession*>();
+	if (!session)
+	{
+		session = new AideSession(&surface);
+		registerAideSession(surface, *session);
+	}
 	Engine::getSong()->createNewProject();
 	Engine::projectJournal()->setJournalling(true);
 	if (window)
@@ -306,6 +326,17 @@ int main(int argc, char** argv)
 		say({{"pulled", QJsonObject{{"sensor", sensor}, {"args", args}, {"answer", shown(result)}}}});
 	});
 
+	const auto saySession = [session] {
+		QJsonObject line = session->describe();
+		line.insert("tempo", Engine::getSong()->getTempo());
+		line.insert("file", Engine::getSong()->projectFileName());
+		say({{"session", line}});
+	};
+	QObject::connect(session, &AideSession::changed, saySession);
+	QObject::connect(session, &AideSession::songReplaced, saySession);
+	QObject::connect(session, &AideSession::messageAdded, [](const QJsonObject& message) { say({{"session_chat", message}}); });
+	QObject::connect(session, &AideSession::failed, [](const QString& why) { say({{"session_failed", why}}); });
+
 	QSocketNotifier readable(fileno(stdin), QSocketNotifier::Read);
 	const auto obey = [&](const QByteArray& line) {
 		const QJsonObject command = QJsonDocument::fromJson(line).object();
@@ -334,6 +365,28 @@ int main(int argc, char** argv)
 		{
 			say({{"picture", QJsonObject{{"ok", gui::getGUI()->mainWindow()->grab().save(command.value("picture").toString())}}}});
 		}
+		else if (command.contains("publish"))
+		{
+			QString why;
+			if (!session->publish(command.value("publish").toString(), &why)) { say({{"session_failed", why}}); }
+		}
+		else if (command.contains("private")) { session->makePrivate(); }
+		else if (command.contains("join")) { session->join(command.value("join").toString()); }
+		else if (command.contains("fork"))
+		{
+			const QJsonObject fork = command.value("fork").toObject();
+			session->join(fork.value("from").toString(), true, fork.value("public").toBool());
+		}
+		else if (command.contains("leave")) { session->leave(); }
+		else if (command.contains("say")) { say({{"said", session->say(command.value("say").toString())}}); }
+		else if (command.contains("tempo"))
+		{
+			// As the tempo box does it: a checkpoint, then the value.
+			Engine::getSong()->tempoModel().addJournalCheckPoint();
+			Engine::getSong()->tempoModel().setValue(command.value("tempo").toInt());
+			say({{"tempo", Engine::getSong()->getTempo()}});
+		}
+		else if (command.contains("session")) { saySession(); }
 		else if (command.contains("set")) { say({{"set", userSets(command.value("set").toObject())}}); }
 		else if (command.contains("project")) { say({{"project", aide::describeProject(AideDetail::Everything)}}); }
 		else if (command.contains("quit")) { application->quit(); }

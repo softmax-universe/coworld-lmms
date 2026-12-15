@@ -98,6 +98,10 @@ public:
 	using CheckPointObserver = std::function<void(JournallingObject*)>;
 	void setCheckPointObserver(CheckPointObserver observer) { m_checkPointObserver = std::move(observer); }
 
+	//! Counts the checkpoints taken, the undos and the redos: while it stands
+	//! still, nobody has edited the project through the journal.
+	int editCount() const { return m_editCount; }
+
 	void clearJournal();
 	void stopAllJournalling();
 	JournallingObject * journallingObject( const jo_id_t _id )
@@ -134,6 +138,7 @@ private:
 	bool m_journalling;
 
 	CheckPointObserver m_checkPointObserver;
+	int m_editCount = 0;
 
 } ;
 

@@ -43,6 +43,7 @@ if(LMMS_HAVE_AIDE)
 		aide/AideMotion.cpp
 		aide/AidePoint.cpp
 		aide/AideSensors.cpp
+		aide/AideSession.cpp
 		aide/AideSurface.cpp
 		aide/AideView.cpp
 		aide/AideWorkshop.cpp
