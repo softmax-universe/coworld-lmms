@@ -142,8 +142,23 @@ try:
                 and line["session_chat"].get("yours") and line["session_chat"], 300)
     if told:
         step(f"Ben's cogent said in the session's chat: {told.get('text', '')[:200]!r}")
-    step("Ben stays in the session. Close Ana's window, or end this, to end.")
+    step("Ben stays in the session, and passes what a person says in its chat on to his cogent. "
+         "Close Ana's window, or end this, to end.")
+    # Ben is a script: nobody reads the chat for him. So what someone else says there goes to his cogent, as
+    # Ben would ask it himself.
+    passed = len(lines)
     while all(program.poll() is None for program in programs[1:]):
+        upto = len(lines)
+        for line in lines[passed:upto]:
+            said = line.get("session_chat", {})
+            if said.get("kind") != "person" or said.get("yours") or not said.get("text"):
+                continue
+            step(f"Ben passes on to his cogent what {said.get('from')} said: {said['text'][:120]!r}")
+            do(chat=f"{said.get('from')} said in the session's chat: \"{said['text']}\"\n"
+                    "If something is asked of us, do it in the song. Say in the session's chat, with session_say, "
+                    "what you will try before you change the song, and what you did afterwards. If nothing is "
+                    "asked of us, answer there in a line.")
+        passed = upto
         time.sleep(0.5)
 except KeyboardInterrupt:
     pass
