@@ -249,6 +249,17 @@ void GuiApplication::connectCogent()
 #endif
 }
 
+void GuiApplication::disconnectCogent()
+{
+#ifdef LMMS_HAVE_AIDE
+	// The windows first: they read the surface and the session. `childDestroyed` clears their pointers.
+	delete m_aideSessionView;
+	delete m_aideChatView;
+	delete m_aideSurface;
+	m_aideSurface = nullptr;
+#endif
+}
+
 
 
 

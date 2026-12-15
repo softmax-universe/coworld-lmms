@@ -900,6 +900,15 @@ private slots:
 			QCOMPARE(Engine::patternStore()->numOfPatterns(), patterns);
 		}
 	}
+
+	// Last, for nothing is left after it. The window takes the engine down with it while the event loop still
+	// runs: what watches the song for the cogent is to be gone by then.
+	void closingTheWindowLeavesNothingWatchingTheSong()
+	{
+		delete static_cast<QObject*>(getGUI()->mainWindow());
+		QVERIFY(!Engine::getSong());
+		QTest::qWait(1000);
+	}
 };
 
 int main(int argc, char** argv)

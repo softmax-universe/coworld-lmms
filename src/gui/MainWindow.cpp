@@ -248,6 +248,7 @@ MainWindow::MainWindow() :
 
 MainWindow::~MainWindow()
 {
+	getGUI()->disconnectCogent();
 	for( PluginView *view : m_tools )
 	{
 		delete view->model();
