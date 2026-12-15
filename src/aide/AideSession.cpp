@@ -754,6 +754,25 @@ AideSession::AideSession(QObject* parent) :
 {
 	m_timer.setInterval(TickMs);
 	connect(&m_timer, &QTimer::timeout, this, &AideSession::tick);
+
+	// LMMS_SESSION_JOIN, for a copy started to try a session: a code or an owner's address to join once LMMS is
+	// up, or `first` for the first session the relay lists, whenever there is one. It is asked again until this
+	// copy is in the session, and not after: one who leaves stays out.
+	const QString wanted = qEnvironmentVariable("LMMS_SESSION_JOIN").trimmed();
+	if (wanted.isEmpty()) { return; }
+	auto* asking = new QTimer(this);
+	asking->setInterval(2000);
+	connect(asking, &QTimer::timeout, this, [this, asking, wanted] {
+		if (m_mode == Mode::Joined) { asking->deleteLater(); }
+		else if (m_mode != Mode::Private || !idle()) { return; }
+		else if (wanted == "first") { browse(); }
+		else { join(wanted); }
+	});
+	connect(this, &AideSession::listed, asking, [this, wanted] {
+		if (wanted != "first" || m_mode != Mode::Private || m_sessions.isEmpty() || !idle()) { return; }
+		join(m_sessions.first().toObject().value("code").toString());
+	});
+	asking->start();
 }
 
 AideSession::~AideSession()

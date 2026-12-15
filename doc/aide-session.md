@@ -194,6 +194,7 @@ for them.
 | `LMMS_SESSION_HOST` | The host shown in the address. Otherwise this machine's first address that is not loopback. |
 | `LMMS_SESSION_DIR` | Where session copies of projects go, in place of `<projects>/sessions`. |
 | `LMMS_SESSION_RELAY` | The relay's address, such as `ws://relay.example:7465`. Otherwise the one set in the window. Without one, sessions are reached by the owner's address only. |
+| `LMMS_SESSION_JOIN` | For a copy started to try a session: a code or an owner's address to join once LMMS is up, or `first` for the first session the relay lists, whenever there is one. Asked every two seconds until this copy is in the session, and not after. The project that is open is replaced without a question. |
 
 ## Tests
 
@@ -234,6 +235,15 @@ LMMS, Ana and Ben, each with settings and a projects folder of its own. Ana has 
 with `--test-cogent` he has a real cogent in a test workspace (below), and with `--test-cogents` Ana has one
 too and your own cogent is left alone. `BEN_SOFTMAX_TOKEN` gives Ben the cogent of another Softmax account
 instead. Two copies must not share an account.
+
+`tests/aide/session-try.py BUILD_DIR --join ws://HOST:PORT [--name NAME] [--no-cogent]` adds one more person
+(Ben unless named) to a relay that is already there, as the one a run of the above printed: one copy of LMMS
+with a test cogent of its own, which joins the first session that relay lists as soon as there is one
+(`LMMS_SESSION_JOIN=first`). It starts no relay, and stops only what it started.
+
+`tests/aide/session-demo.py BUILD_DIR [--ben-offscreen]` is a session to try by hand with the other person
+already played: a relay, Ana's LMMS for you, and Ben as a copy with a script in his place, each with a test
+cogent. Ben joins as soon as Ana's session is listed, says hello in the chat, and asks his cogent to say a line.
 
 `tests/aide/session-live.py BUILD_DIR [PICTURES_DIR]` is the session with real cogents and nobody at the
 windows: two test workspaces, a relay, and two copies of LMMS drawn on no screen. Ana makes her session public
