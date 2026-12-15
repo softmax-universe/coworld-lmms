@@ -28,10 +28,13 @@
 #include <QString>
 #include <QWidget>
 
+class QCheckBox;
 class QLabel;
 class QLineEdit;
+class QListWidget;
 class QPushButton;
 class QTextBrowser;
+class QTimer;
 
 namespace lmms
 {
@@ -41,8 +44,9 @@ class AideSession;
 namespace gui
 {
 
-//! A window in which the user makes the session public or private, joins,
-//! forks or leaves someone's, and reads and writes the session's chat.
+//! A window in which the user makes the session public or private, finds
+//! the public sessions on the relay and joins, forks or leaves one, and
+//! reads and writes the session's chat.
 class AideSessionView : public QWidget
 {
 	Q_OBJECT
@@ -51,6 +55,9 @@ public:
 
 private:
 	void draw();
+	void drawSessions();
+	//! The code of the session chosen in the list, or the address or code the user types when none is.
+	QString chosenOrAsked(const QString& what);
 	void publishOrNot();
 	void join();
 	void fork();
@@ -65,6 +72,12 @@ private:
 	QPushButton* m_fork;
 	QPushButton* m_leave;
 	QLineEdit* m_name;
+	QLineEdit* m_relay;
+	QCheckBox* m_list;
+	//! The public sessions on the relay, to choose one from. Shown while this copy is in none.
+	QListWidget* m_sessions;
+	QPushButton* m_refresh;
+	QTimer* m_refreshing;
 	QTextBrowser* m_messages;
 	QLineEdit* m_input;
 	//! Why the last thing asked for did not work, until the next works.

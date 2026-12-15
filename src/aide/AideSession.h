@@ -88,6 +88,15 @@ public:
 	//! The session's name, the address others join it at, and the revision of the song this copy has.
 	const QString& title() const { return m_title; }
 	const QString& address() const { return m_address; }
+	//! The code a public session has on the relay, once the relay gave it one: who knows it can join.
+	const QString& code() const { return m_code; }
+	//! The relay where sessions are listed and reached, or empty when none is set.
+	QString relay() const;
+	void setRelay(const QString& relay);
+	//! Asks the relay for the public sessions. `listed` says when `sessions` has them.
+	void browse();
+	//! The public sessions the relay last told of, as `{code, title, owner, members}`.
+	const QJsonArray& sessions() const { return m_sessions; }
 	int revision() const { return m_revision; }
 	//! Everyone in the session as `{id, name, owner}`, the owner first.
 	const QJsonArray& members() const { return m_members; }
@@ -104,10 +113,11 @@ public:
 	/*! Makes the session public. The project is saved to its file if it has
 	 *  one, and then to a copy in the sessions folder, which is the project
 	 *  from then on. False, with `why`, when that or the server failed. */
-	bool publish(const QString& title = {}, QString* why = nullptr);
+	bool publish(const QString& title = {}, QString* why = nullptr, bool listed = true);
 	//! Ends a public session: the others are sent away with the song as it is, and this copy keeps it.
 	void makePrivate();
-	/*! Joins the public session at `address` (`host:port` or `ws://host:port`).
+	/*! Joins the session at `address`: a code of six letters and digits, which is
+	 *  looked up on the relay, or the owner's own address as their window shows it.
 	 *  The project here is replaced by the session's song. With `forkOnly`
 	 *  this copy leaves again as soon as it has the song, and with
 	 *  `thenPublish` it publishes that fork as a session of its own. */
@@ -136,11 +146,13 @@ signals:
 	void songReplaced(int revision);
 	//! Joining or publishing did not work, or the session ended.
 	void failed(const QString& why);
+	//! The relay answered `browse`.
+	void listed();
 
 private:
 	struct Proposal
 	{
-		QWebSocket* from;
+		QString from; //!< The guest's link.
 		int base;
 		QString content;
 	};
@@ -153,13 +165,16 @@ private:
 	void take(const Proposal& proposal);
 
 	void accepted(QWebSocket* socket);
-	void fromGuest(QWebSocket* socket, const QJsonObject& frame);
-	void guestLeft(QWebSocket* socket);
+	void hostOnRelay();
+	void fromRelay(const QJsonObject& frame);
+	void fromGuest(const QString& link, const QJsonObject& frame);
+	void guestLeft(const QString& link);
+	void sendGuest(const QString& link, const QJsonObject& frame);
 	void fromOwner(const QJsonObject& frame);
 	void addMessage(const QJsonObject& message);
 	QJsonObject stamped(const QString& from, const QString& member, const QString& kind, const QString& text);
 	void tellMembers();
-	void toAll(const QJsonObject& frame, QWebSocket* except = nullptr);
+	void toAll(const QJsonObject& frame, const QString& except = {});
 	void reset(Mode mode);
 
 	Mode m_mode = Mode::Private;
@@ -172,13 +187,26 @@ private:
 
 	// The owner's side.
 	QWebSocketServer* m_server = nullptr;
-	QHash<QWebSocket*, QJsonObject> m_guests; // Those that have said who they are.
+	//! A guest's link is the way to it: `d` and a number for a socket of its own, `r` and the relay's name
+	//! for one that came through the relay.
+	QHash<QString, QWebSocket*> m_links;
+	QHash<QString, QJsonObject> m_guests; // By link, those that have said who they are.
+	int m_linkCount = 0;
+	//! The owner's socket to the relay, the code the relay gave, and whether the relay lists the session.
+	QWebSocket* m_relay = nullptr;
+	QString m_code;
+	bool m_listed = false;
+	//! What an address must carry to be let in.
+	QString m_key;
 	QList<Proposal> m_proposals;
 	int m_guestCount = 0;
 
 	// The guest's side.
 	QWebSocket* m_socket = nullptr;
 	bool m_forkOnly = false, m_thenPublish = false;
+	//! The code this copy enters on the relay, when it joins by one.
+	QString m_viaCode;
+	QJsonArray m_sessions;
 	//! The newest song the owner sent that is not loaded yet, and its revision.
 	QString m_arrived;
 	int m_arrivedRevision = -1;

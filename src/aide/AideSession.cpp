@@ -34,6 +34,7 @@
 #include <QNetworkInterface>
 #include <QRegularExpression>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QUuid>
 #include <QWebSocket>
 #include <QWebSocketServer>
@@ -188,7 +189,8 @@ AideSession::~AideSession()
 	// Nobody is told as this goes: the sockets close with it.
 	disconnect(this, nullptr, nullptr, nullptr);
 	if (m_socket) { m_socket->disconnect(this); }
-	for (auto guest = m_guests.constBegin(); guest != m_guests.constEnd(); ++guest) { guest.key()->disconnect(this); }
+	for (QWebSocket* guest : m_links) { guest->disconnect(this); }
+	if (m_relay) { m_relay->disconnect(this); }
 }
 
 QString AideSession::name() const
@@ -213,8 +215,9 @@ QString AideSession::status() const
 	case Mode::Private:
 		return tr("Private: only you and your cogent work on this song.");
 	case Mode::Public:
-		return tr("Public as \"%1\" at %2. %n in the session.", nullptr, m_members.size()).arg(m_title, m_address)
-			+ " " + tr("Revision %1.").arg(m_revision);
+		return (m_code.isEmpty() ? tr("Public as \"%1\" at %2.").arg(m_title, m_address)
+				: tr("Public as \"%1\". Code %2, or %3.").arg(m_title, m_code, m_address))
+			+ " " + tr("%n in the session.", nullptr, m_members.size()) + " " + tr("Revision %1.").arg(m_revision);
 	case Mode::Joining:
 		return tr("Joining %1...").arg(m_address);
 	case Mode::Joined:
@@ -231,6 +234,7 @@ QJsonObject AideSession::describe() const
 	if (m_mode == Mode::Private) { return described; }
 	described.insert("title", m_title);
 	described.insert("address", m_address);
+	if (!m_code.isEmpty()) { described.insert("code", m_code); }
 	described.insert("owner", m_owner);
 	described.insert("revision", m_revision);
 	if (!m_changedBy.isEmpty()) { described.insert("changed_by", m_changedBy); }
@@ -424,14 +428,14 @@ void AideSession::take(const Proposal& proposal)
 	QString mine;
 	if (!m_settle && readLocal(mine) && mine != m_synced) { newRevision(mine, name()); }
 	const auto refuse = [this, &proposal](const QString& why) {
-		sendTo(proposal.from, {{"type", "rejected"}, {"rev", m_revision}, {"project", packed(m_synced)},
+		sendGuest(proposal.from, {{"type", "rejected"}, {"rev", m_revision}, {"project", packed(m_synced)},
 			{"by", m_changedBy}, {"why", why}});
 	};
 	if (proposal.base != m_revision) { return refuse("The song was changed by someone else first."); }
 	if (!replaceSong(proposal.content)) { return refuse("That is not a project LMMS can load."); }
 	++m_revision;
 	m_changedBy = m_guests.value(proposal.from).value("name").toString();
-	sendTo(proposal.from, {{"type", "accepted"}, {"rev", m_revision}});
+	sendGuest(proposal.from, {{"type", "accepted"}, {"rev", m_revision}});
 	toAll({{"type", "state"}, {"rev", m_revision}, {"project", packed(m_synced)}, {"by", m_changedBy}}, proposal.from);
 	emit songReplaced(m_revision);
 	emit changed();
@@ -439,7 +443,7 @@ void AideSession::take(const Proposal& proposal)
 
 // ---- The owner's side ----
 
-bool AideSession::publish(const QString& title, QString* why)
+bool AideSession::publish(const QString& title, QString* why, bool listed)
 {
 	const auto fail = [why](const QString& reason) {
 		if (why) { *why = reason; }
@@ -478,7 +482,10 @@ bool AideSession::publish(const QString& title, QString* why)
 	});
 
 	m_mode = Mode::Public;
-	m_address = QString("ws://%1:%2").arg(ownHost()).arg(m_server->serverPort());
+	// The address carries a key, so that knowing the machine and the port is not enough to get in.
+	m_key = QUuid::createUuid().toString(QUuid::Id128).left(12);
+	m_address = QString("ws://%1:%2/?key=%3").arg(ownHost()).arg(m_server->serverPort()).arg(m_key);
+	m_listed = listed;
 	m_me = "owner";
 	m_owner = name();
 	m_changedBy = m_owner;
@@ -489,8 +496,57 @@ bool AideSession::publish(const QString& title, QString* why)
 	m_settle = false;
 	m_edits = Engine::projectJournal()->editCount();
 	m_timer.start();
+	hostOnRelay();
 	emit changed();
 	return true;
+}
+
+// The session gets a room on the relay, if there is one: a code to join it by, a place in the list if it
+// is listed, and a way in for guests who cannot reach this machine. Without a relay the address is the way in.
+void AideSession::hostOnRelay()
+{
+	const QString where = relay();
+	if (where.isEmpty()) { return; }
+	m_relay = new QWebSocket("lmms", QWebSocketProtocol::VersionLatest, this);
+	QWebSocket* socket = m_relay;
+	connect(socket, &QWebSocket::connected, this, [this, socket] {
+		sendTo(socket, {{"type", "host"}, {"title", m_title}, {"owner", m_owner}, {"public", m_listed}});
+	});
+	connect(socket, &QWebSocket::textMessageReceived, this, [this, socket](const QString& text) {
+		if (socket == m_relay) { fromRelay(QJsonDocument::fromJson(text.toUtf8()).object()); }
+	});
+	connect(socket, &QWebSocket::disconnected, this, [this, socket] {
+		if (socket != m_relay) { return; }
+		// The relay is gone, and with it the guests that came through it. The session goes on at its address.
+		m_relay = nullptr;
+		socket->deleteLater();
+		m_code.clear();
+		for (const QString& link : m_guests.keys())
+		{
+			if (link.startsWith('r')) { guestLeft(link); }
+		}
+		emit failed(tr("The relay at %1 is not there: the session can be joined at its address only.").arg(relay()));
+		emit changed();
+	});
+	socket->open(QUrl(where));
+}
+
+void AideSession::fromRelay(const QJsonObject& frame)
+{
+	const QString type = frame.value("type").toString();
+	if (type == "hosted")
+	{
+		m_code = frame.value("code").toString();
+		emit changed();
+	}
+	else if (type == "from") { fromGuest("r" + frame.value("peer").toString(), frame.value("frame").toObject()); }
+	else if (type == "peer_left") { guestLeft("r" + frame.value("peer").toString()); }
+}
+
+void AideSession::sendGuest(const QString& link, const QJsonObject& frame)
+{
+	if (link.startsWith('r')) { sendTo(m_relay, {{"type", "to"}, {"peer", link.mid(1)}, {"frame", frame}}); }
+	else { sendTo(m_links.value(link), frame); }
 }
 
 void AideSession::makePrivate()
@@ -503,28 +559,41 @@ void AideSession::makePrivate()
 void AideSession::accepted(QWebSocket* socket)
 {
 	socket->setParent(this);
-	connect(socket, &QWebSocket::textMessageReceived, this, [this, socket](const QString& text) {
-		fromGuest(socket, QJsonDocument::fromJson(text.toUtf8()).object());
+	// Only one who was given the address, with its key.
+	if (QUrlQuery(socket->requestUrl()).queryItemValue("key") != m_key)
+	{
+		connect(socket, &QWebSocket::disconnected, socket, &QObject::deleteLater);
+		socket->close(QWebSocketProtocol::CloseCodePolicyViolated, "This address lacks the session's key.");
+		return;
+	}
+	const QString link = QString("d%1").arg(++m_linkCount);
+	m_links.insert(link, socket);
+	connect(socket, &QWebSocket::textMessageReceived, this, [this, link](const QString& text) {
+		fromGuest(link, QJsonDocument::fromJson(text.toUtf8()).object());
 	});
-	connect(socket, &QWebSocket::disconnected, this, [this, socket] { guestLeft(socket); });
+	connect(socket, &QWebSocket::disconnected, this, [this, link, socket] {
+		m_links.remove(link);
+		socket->deleteLater();
+		guestLeft(link);
+	});
 }
 
-void AideSession::fromGuest(QWebSocket* socket, const QJsonObject& frame)
+void AideSession::fromGuest(const QString& link, const QJsonObject& frame)
 {
 	const QString type = frame.value("type").toString();
 	if (type == "join")
 	{
-		if (m_guests.contains(socket)) { return; }
+		if (m_guests.contains(link)) { return; }
 		const QString id = QString("guest%1").arg(++m_guestCount);
 		const QString who = cleanName(frame.value("name").toString());
 		// One who only takes the song is given it and is no member.
 		const bool fetch = frame.value("fetch").toBool();
 		if (!fetch)
 		{
-			m_guests.insert(socket, QJsonObject{{"id", id}, {"name", who}});
+			m_guests.insert(link, QJsonObject{{"id", id}, {"name", who}});
 			m_members.append(QJsonObject{{"id", id}, {"name", who}, {"owner", false}});
 		}
-		sendTo(socket, {{"type", "welcome"}, {"you", id}, {"rev", m_revision}, {"project", packed(m_synced)},
+		sendGuest(link, {{"type", "welcome"}, {"you", id}, {"rev", m_revision}, {"project", packed(m_synced)},
 			{"by", m_changedBy}, {"session", QJsonObject{{"id", m_id}, {"title", m_title}, {"owner", m_owner}}},
 			{"members", m_members}, {"chat", m_messages}});
 		if (fetch) { return; }
@@ -532,11 +601,11 @@ void AideSession::fromGuest(QWebSocket* socket, const QJsonObject& frame)
 		addMessage(stamped({}, {}, "session", tr("%1 joined.").arg(who)));
 		return;
 	}
-	const auto guest = m_guests.constFind(socket);
+	const auto guest = m_guests.constFind(link);
 	if (guest == m_guests.constEnd()) { return; }
 	if (type == "propose")
 	{
-		m_proposals.append({socket, frame.value("base").toInt(), unpacked(frame.value("project").toString())});
+		m_proposals.append({link, frame.value("base").toInt(), unpacked(frame.value("project").toString())});
 	}
 	else if (type == "say")
 	{
@@ -547,10 +616,9 @@ void AideSession::fromGuest(QWebSocket* socket, const QJsonObject& frame)
 	}
 }
 
-void AideSession::guestLeft(QWebSocket* socket)
+void AideSession::guestLeft(const QString& link)
 {
-	socket->deleteLater();
-	const auto guest = m_guests.constFind(socket);
+	const auto guest = m_guests.constFind(link);
 	if (guest == m_guests.constEnd()) { return; }
 	const QString id = guest->value("id").toString();
 	const QString who = guest->value("name").toString();
@@ -566,15 +634,55 @@ void AideSession::guestLeft(QWebSocket* socket)
 void AideSession::tellMembers()
 {
 	toAll({{"type", "members"}, {"members", m_members}});
+	sendTo(m_relay, {{"type", "update"}, {"members", static_cast<int>(m_members.size())}});
 	emit changed();
 }
 
-void AideSession::toAll(const QJsonObject& frame, QWebSocket* except)
+void AideSession::toAll(const QJsonObject& frame, const QString& except)
 {
 	for (auto guest = m_guests.constBegin(); guest != m_guests.constEnd(); ++guest)
 	{
-		if (guest.key() != except) { sendTo(guest.key(), frame); }
+		if (guest.key() != except) { sendGuest(guest.key(), frame); }
 	}
+}
+
+// ---- The relay ----
+
+QString AideSession::relay() const
+{
+	QString where = qEnvironmentVariable("LMMS_SESSION_RELAY");
+	if (where.isEmpty()) { where = ConfigManager::inst()->value("session", "relay"); }
+	where = where.trimmed();
+	if (!where.isEmpty() && !where.contains("://")) { where.prepend("ws://"); }
+	return where;
+}
+
+void AideSession::setRelay(const QString& relay)
+{
+	ConfigManager::inst()->setValue("session", "relay", relay.trimmed());
+	emit changed();
+}
+
+void AideSession::browse()
+{
+	const QString where = relay();
+	if (where.isEmpty())
+	{
+		m_sessions = {};
+		emit listed();
+		return;
+	}
+	auto* socket = new QWebSocket("lmms", QWebSocketProtocol::VersionLatest, this);
+	connect(socket, &QWebSocket::connected, socket, [socket] { sendTo(socket, {{"type", "list"}}); });
+	connect(socket, &QWebSocket::textMessageReceived, this, [this, socket](const QString& text) {
+		const QJsonObject frame = QJsonDocument::fromJson(text.toUtf8()).object();
+		if (frame.value("type").toString() != "sessions") { return; }
+		m_sessions = frame.value("sessions").toArray();
+		emit listed();
+		socket->close();
+	});
+	connect(socket, &QWebSocket::disconnected, socket, &QObject::deleteLater);
+	socket->open(QUrl(where));
 }
 
 // ---- The chat ----
@@ -625,31 +733,54 @@ void AideSession::join(const QString& address, bool forkOnly, bool thenPublish)
 		return;
 	}
 	QString where = address.trimmed();
-	if (!where.contains("://")) { where.prepend("ws://"); }
-	const QUrl url(where);
+	// A code is looked up on the relay, which then carries the frames. Anything else is the owner's address.
+	static const QRegularExpression code("^[A-Za-z0-9]{6}$");
+	const bool byCode = code.match(where).hasMatch();
+	if (byCode && relay().isEmpty())
+	{
+		emit failed(tr("%1 is a session's code, and no relay is set to look it up on.").arg(where));
+		return;
+	}
+	if (!byCode && !where.contains("://")) { where.prepend("ws://"); }
+	const QUrl url(byCode ? relay() : where);
 	if (!url.isValid() || url.host().isEmpty())
 	{
 		emit failed(tr("%1 is not the address of a session.").arg(address));
 		return;
 	}
 	m_mode = Mode::Joining;
-	m_address = url.toString();
+	m_viaCode = byCode ? where.toUpper() : QString();
+	m_address = byCode ? m_viaCode : url.toString();
 	m_forkOnly = forkOnly;
 	m_thenPublish = thenPublish;
 	m_socket = new QWebSocket("lmms", QWebSocketProtocol::VersionLatest, this);
 	QWebSocket* socket = m_socket;
-	connect(socket, &QWebSocket::connected, this, [this, socket] {
+	const auto sayWho = [this, socket] {
 		QJsonObject frame{{"type", "join"}, {"name", name()}};
 		if (m_forkOnly) { frame.insert("fetch", true); }
 		sendTo(socket, frame);
+	};
+	connect(socket, &QWebSocket::connected, this, [this, socket, sayWho] {
+		if (m_viaCode.isEmpty()) { sayWho(); }
+		else { sendTo(socket, {{"type", "enter"}, {"code", m_viaCode}}); }
 	});
-	connect(socket, &QWebSocket::textMessageReceived, this, [this, socket](const QString& text) {
-		if (socket == m_socket) { fromOwner(QJsonDocument::fromJson(text.toUtf8()).object()); }
+	connect(socket, &QWebSocket::textMessageReceived, this, [this, socket, sayWho](const QString& text) {
+		if (socket != m_socket) { return; }
+		const QJsonObject frame = QJsonDocument::fromJson(text.toUtf8()).object();
+		// The relay's two answers to a code. Everything after `entered` is the owner's.
+		if (m_mode == Mode::Joining && frame.value("type") == "entered") { sayWho(); }
+		else if (m_mode == Mode::Joining && frame.value("type") == "no_session")
+		{
+			m_ended = tr("There is no session with the code %1.").arg(m_viaCode);
+			socket->close();
+		}
+		else { fromOwner(frame); }
 	});
 	connect(socket, &QWebSocket::disconnected, this, [this, socket] {
 		if (socket != m_socket) { return; }
 		// The owner is gone, or was never there. The song stays as it is here.
-		const QString why = m_mode == Mode::Joining ? tr("There is no session at %1.").arg(m_address)
+		const QString why = !m_ended.isEmpty() ? m_ended
+			: m_mode == Mode::Joining ? tr("There is no session at %1.").arg(m_address)
 			: m_ended.isEmpty() ? tr("The session ended: its owner is not there any more.") : m_ended;
 		reset(Mode::Private);
 		emit failed(why);
@@ -747,14 +878,27 @@ void AideSession::reset(Mode mode)
 		socket->close();
 		socket->deleteLater();
 	}
-	const auto guests = m_guests.keys();
+	const auto links = m_links.values();
+	m_links.clear();
 	m_guests.clear();
-	for (QWebSocket* guest : guests)
+	for (QWebSocket* guest : links)
 	{
 		guest->disconnect(this);
 		guest->close();
 		guest->deleteLater();
 	}
+	if (m_relay)
+	{
+		QWebSocket* relay = m_relay;
+		m_relay = nullptr;
+		relay->disconnect(this);
+		relay->close();
+		relay->deleteLater();
+	}
+	m_code.clear();
+	m_key.clear();
+	m_viaCode.clear();
+	m_linkCount = 0;
 	if (m_server)
 	{
 		m_server->close();

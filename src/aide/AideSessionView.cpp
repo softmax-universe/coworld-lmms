@@ -24,17 +24,20 @@
 
 #include "AideSessionView.h"
 
+#include <QCheckBox>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMdiSubWindow>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QTextBrowser>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include "AideSession.h"
@@ -53,6 +56,11 @@ AideSessionView::AideSessionView(AideSession* session) :
 	m_fork(new QPushButton(tr("Fork..."), this)),
 	m_leave(new QPushButton(tr("Leave"), this)),
 	m_name(new QLineEdit(this)),
+	m_relay(new QLineEdit(this)),
+	m_list(new QCheckBox(tr("List it"), this)),
+	m_sessions(new QListWidget(this)),
+	m_refresh(new QPushButton(tr("Refresh"), this)),
+	m_refreshing(new QTimer(this)),
 	m_messages(new QTextBrowser(this)),
 	m_input(new QLineEdit(this))
 {
@@ -66,9 +74,23 @@ AideSessionView::AideSessionView(AideSession* session) :
 	m_leave->setToolTip(tr("Leave the session and keep the song as it is now"));
 	m_name->setToolTip(tr("What the others in a session see you as"));
 	m_messages->setOpenLinks(false);
+	m_relay->setToolTip(tr("Where public sessions are listed and reached, as ws://host:port. Empty: sessions are joined at their owner's address only"));
+	m_relay->setPlaceholderText(tr("ws://host:port"));
+	m_list->setChecked(true);
+	m_list->setToolTip(tr("Show the session in the relay's list of public sessions. Without this, only those you give the code or the address can join"));
+	m_sessions->setToolTip(tr("The public sessions on the relay. Choose one, then Join or Fork"));
+	m_sessions->setMaximumHeight(110);
+	// By these names a test finds them.
+	m_publish->setObjectName("publish");
+	m_join->setObjectName("join");
+	m_fork->setObjectName("fork");
+	m_leave->setObjectName("leave");
+	m_sessions->setObjectName("sessions");
+	m_refresh->setObjectName("refresh");
 
 	auto* buttons = new QHBoxLayout;
 	buttons->addWidget(m_publish);
+	buttons->addWidget(m_list);
 	buttons->addWidget(m_join);
 	buttons->addWidget(m_fork);
 	buttons->addWidget(m_leave);
@@ -76,12 +98,16 @@ AideSessionView::AideSessionView(AideSession* session) :
 	auto* nameRow = new QHBoxLayout;
 	nameRow->addWidget(new QLabel(tr("Your name"), this));
 	nameRow->addWidget(m_name, 1);
+	nameRow->addWidget(new QLabel(tr("Relay"), this));
+	nameRow->addWidget(m_relay, 2);
+	nameRow->addWidget(m_refresh);
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(4, 4, 4, 4);
 	layout->setSpacing(4);
 	layout->addWidget(m_status);
 	layout->addLayout(buttons);
 	layout->addLayout(nameRow);
+	layout->addWidget(m_sessions);
 	layout->addWidget(m_messages, 1);
 	layout->addWidget(m_input);
 
@@ -92,6 +118,19 @@ AideSessionView::AideSessionView(AideSession* session) :
 	connect(m_name, &QLineEdit::editingFinished, this, [this] {
 		if (m_name->text().simplified() != m_session->name()) { m_session->setName(m_name->text()); }
 	});
+	connect(m_relay, &QLineEdit::editingFinished, this, [this] {
+		if (m_relay->text().trimmed() != m_session->relay()) { m_session->setRelay(m_relay->text()); }
+		m_session->browse();
+	});
+	connect(m_refresh, &QPushButton::clicked, m_session, &AideSession::browse);
+	connect(m_session, &AideSession::listed, this, &AideSessionView::drawSessions);
+	connect(m_sessions, &QListWidget::itemDoubleClicked, this, &AideSessionView::join);
+	// The list is kept fresh while someone can see it and has use for it.
+	m_refreshing->setInterval(3000);
+	connect(m_refreshing, &QTimer::timeout, this, [this] {
+		if (isVisible() && m_session->mode() == AideSession::Mode::Private && !m_session->relay().isEmpty()) { m_session->browse(); }
+	});
+	m_refreshing->start();
 	connect(m_input, &QLineEdit::returnPressed, this, &AideSessionView::send);
 	connect(m_session, &AideSession::changed, this, &AideSessionView::draw);
 	connect(m_session, &AideSession::failed, this, [this](const QString& why) {
@@ -122,6 +161,11 @@ void AideSessionView::draw()
 	m_leave->setEnabled(mode == Mode::Joining || mode == Mode::Joined);
 	m_name->setEnabled(mode == Mode::Private);
 	if (!m_name->hasFocus()) { m_name->setText(m_session->name()); }
+	m_relay->setEnabled(mode == Mode::Private);
+	if (!m_relay->hasFocus()) { m_relay->setText(m_session->relay()); }
+	m_list->setVisible(mode == Mode::Private && !m_session->relay().isEmpty());
+	m_sessions->setVisible(mode == Mode::Private && !m_session->relay().isEmpty());
+	m_refresh->setVisible(m_sessions->isVisibleTo(this));
 	const bool inSession = mode == Mode::Public || mode == Mode::Joined;
 	m_input->setEnabled(inSession);
 	m_input->setPlaceholderText(inSession ? tr("Write to everyone in the session...") : tr("The chat is the session's: make it public or join one."));
@@ -150,6 +194,21 @@ void AideSessionView::draw()
 	}
 }
 
+// The relay's list, with the session that was chosen still chosen.
+void AideSessionView::drawSessions()
+{
+	const QString chosen = m_sessions->currentItem() ? m_sessions->currentItem()->data(Qt::UserRole).toString() : QString();
+	m_sessions->clear();
+	for (const auto& each : m_session->sessions())
+	{
+		const QJsonObject session = each.toObject();
+		auto* item = new QListWidgetItem(tr("%1, by %2 (%n in it)", nullptr, session.value("members").toInt())
+			.arg(session.value("title").toString(), session.value("owner").toString()), m_sessions);
+		item->setData(Qt::UserRole, session.value("code").toString());
+		if (session.value("code").toString() == chosen) { m_sessions->setCurrentItem(item); }
+	}
+}
+
 void AideSessionView::publishOrNot()
 {
 	if (m_session->mode() == AideSession::Mode::Public)
@@ -158,7 +217,7 @@ void AideSessionView::publishOrNot()
 		return;
 	}
 	QString why;
-	if (!m_session->publish({}, &why))
+	if (!m_session->publish({}, &why, m_list->isChecked()))
 	{
 		m_note = why;
 		draw();
@@ -167,13 +226,20 @@ void AideSessionView::publishOrNot()
 
 QString AideSessionView::askAddress(const QString& what)
 {
-	return QInputDialog::getText(this, tr("Session"), what, QLineEdit::Normal, "ws://").trimmed();
+	const QString given = QInputDialog::getText(this, tr("Session"), what).trimmed();
+	return given;
+}
+
+QString AideSessionView::chosenOrAsked(const QString& what)
+{
+	if (m_sessions->isVisibleTo(this) && m_sessions->currentItem()) { return m_sessions->currentItem()->data(Qt::UserRole).toString(); }
+	return askAddress(what);
 }
 
 void AideSessionView::join()
 {
-	const QString address = askAddress(tr("The address of the session to join, as its owner's Session window shows it:"));
-	if (address.isEmpty() || address == "ws://") { return; }
+	const QString address = chosenOrAsked(tr("The code or the address of the session to join, as its owner's Session window shows it:"));
+	if (address.isEmpty()) { return; }
 	// The session's song takes the place of the project here: the user saves that first, or lets it go.
 	if (!getGUI()->mainWindow()->mayChangeProject(true)) { return; }
 	m_session->join(address);
@@ -185,8 +251,8 @@ void AideSessionView::fork()
 	QString address;
 	if (!joined)
 	{
-		address = askAddress(tr("The address of the session whose song to fork:"));
-		if (address.isEmpty() || address == "ws://") { return; }
+		address = chosenOrAsked(tr("The code or the address of the session whose song to fork:"));
+		if (address.isEmpty()) { return; }
 	}
 	QMessageBox ask(QMessageBox::Question, tr("Fork"),
 		joined ? tr("You leave the session and keep its song as a song of your own. Is your fork private, or a session others can join?")

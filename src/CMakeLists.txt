@@ -44,6 +44,7 @@ if(LMMS_HAVE_AIDE)
 		aide/AidePoint.cpp
 		aide/AideSensors.cpp
 		aide/AideSession.cpp
+		aide/AideSessionRelay.cpp
 		aide/AideSessionView.cpp
 		aide/AideSurface.cpp
 		aide/AideView.cpp

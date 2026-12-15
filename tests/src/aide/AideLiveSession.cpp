@@ -49,6 +49,9 @@
 //   {"point": {"window": "piano_roll", "tool": "Erase"}}    or on a tool of a window's toolbar
 //   {"click": {...}}                     the same, and a click there
 //   {"front": "mixer"}                   the user brings a window to the front
+//   {"session_ui": {"click": "publish"}} the user clicks a button of the Session window: publish, join, fork, leave, refresh
+//   {"session_ui": {"choose": "Jam"}}    the user picks the session whose line holds this in the window's list
+//   {"session_ui": {"list": true}}       print the lines of that list
 //   {"view": true}                       print what the `view` sensor says now
 //   {"picture": "/path/to.png"}          save what LMMS's window shows
 //
@@ -75,6 +78,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QListWidget>
+#include <QPushButton>
 #include <QMdiArea>
 #include <QMdiSubWindow>
 #include <QMouseEvent>
@@ -342,12 +347,38 @@ int main(int argc, char** argv)
 	QSocketNotifier readable(fileno(stdin), QSocketNotifier::Read);
 	const auto obey = [&](const QByteArray& line) {
 		const QJsonObject command = QJsonDocument::fromJson(line).object();
-		const bool mouse = command.contains("point") || command.contains("click") || command.contains("front")
+		const bool mouse = command.contains("session_ui") || command.contains("point") || command.contains("click") || command.contains("front")
 			|| command.contains("view") || command.contains("picture");
 		if (mouse && !window) { say({{"error", QJsonObject{{"kind", "invalid"}, {"message", "That needs --window."}}}}); }
 		else if (command.contains("chat"))
 		{
 			aide->chat()->send(command.value("chat").toString(), window ? aide::describeView() : QJsonObject());
+		}
+		else if (command.contains("session_ui"))
+		{
+			// The user at the Session window: its list of public sessions and its buttons, as they are on the screen.
+			const QJsonObject asked = command.value("session_ui").toObject();
+			QWidget* view = gui::getGUI()->getAideSessionView();
+			auto* list = view->findChild<QListWidget*>("sessions");
+			QJsonArray lines;
+			for (int row = 0; row < list->count(); ++row) { lines.append(list->item(row)->text()); }
+			bool ok = true;
+			if (asked.contains("click"))
+			{
+				auto* button = view->findChild<QPushButton*>(asked.value("click").toString());
+				ok = button && button->isEnabled();
+				if (ok) { button->click(); }
+			}
+			else if (asked.contains("choose"))
+			{
+				ok = false;
+				for (int row = 0; row < list->count() && !ok; ++row)
+				{
+					ok = list->item(row)->text().contains(asked.value("choose").toString());
+					if (ok) { list->setCurrentRow(row); }
+				}
+			}
+			say({{"session_ui", QJsonObject{{"ok", ok}, {"list", lines}, {"shown", list->isVisibleTo(view)}}}});
 		}
 		else if (command.contains("point")) { say({{"pointed", userPoints(command.value("point").toObject(), false)}}); }
 		else if (command.contains("click")) { say({{"clicked", userPoints(command.value("click").toObject(), true)}}); }
@@ -416,8 +447,9 @@ int main(int argc, char** argv)
 		}
 	});
 
-	// The window starts its own.
-	if (!window) { surface.start(); }
+	// As main() does, once the first project is there.
+	if (window) { gui::getGUI()->connectCogent(); }
+	else { surface.start(); }
 	say({{"ready", true}});
 	const int result = application->exec();
 	// A window is not taken down: LMMS's own way out is through its main(), which this is not.
