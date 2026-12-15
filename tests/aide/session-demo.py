@@ -91,7 +91,8 @@ try:
     address = f"ws://127.0.0.1:{json.loads(relay.stdout.readline())['relay']['port']}"
     step(f"relay at {address}, process {relay.pid}; the temporary folder is {HOME}")
 
-    folder, env = person("Ana", address)
+    # The audio device is named, or LMMS stops at a box that says none was set up and connects to no cogent until it is shut.
+    folder, env = person("Ana", address, '\n  <audioengine audiodev="SDL (Simple DirectMedia Layer)"/>')
     ana = subprocess.Popen([os.path.join(BUILD, "lmms"), "-c", os.path.join(folder, "lmmsrc.xml")], env=env,
                            stderr=open(os.path.join(folder, "err.txt"), "w"))
     programs.append(ana)
