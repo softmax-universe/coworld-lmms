@@ -25,6 +25,8 @@
 #include "AideSessionView.h"
 
 #include <QCheckBox>
+#include <QDateTime>
+#include <QDir>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QJsonArray>
@@ -70,6 +72,13 @@ AideSessionView::AideSessionView(AideSession* session, AideSurface* surface) :
 	m_cogent(new AideChatView(surface, false)),
 	m_messages(new QTextBrowser(this)),
 	m_input(new QLineEdit(this)),
+	m_history(new QWidget(this)),
+	m_review(new QCheckBox(tr("Ask me before others' changes go in"), m_history)),
+	m_waiting(new QListWidget(m_history)),
+	m_take(new QPushButton(tr("Take"), m_history)),
+	m_decline(new QPushButton(tr("Decline"), m_history)),
+	m_versions(new QListWidget(m_history)),
+	m_restore(new QPushButton(tr("Go back to this version"), m_history)),
 	m_surface(surface)
 {
 	m_input->setObjectName("everyone_input");
@@ -132,6 +141,53 @@ AideSessionView::AideSessionView(AideSession* session, AideSurface* surface) :
 	m_chats->setTabToolTip(1, tr("Between you and your own cogent: nobody else in the session reads this"));
 	layout->addWidget(m_chats, 1);
 
+	m_history->setObjectName("history");
+	m_review->setObjectName("review");
+	m_waiting->setObjectName("waiting");
+	m_take->setObjectName("take");
+	m_decline->setObjectName("decline");
+	m_versions->setObjectName("versions");
+	m_restore->setObjectName("restore");
+	m_review->setToolTip(tr("What the others and their cogents change waits here until you take it. Until then it is in their own copy only"));
+	m_take->setToolTip(tr("Put these changes into the session's song. The song as it is now stays a version, so you can go back"));
+	m_decline->setToolTip(tr("Leave the song as it is. They are told, and keep a copy of the song with their changes"));
+	m_restore->setToolTip(tr("Make the song what it was then, for everyone. The song as it is now stays a version too"));
+	m_waiting->setMaximumHeight(64);
+	for (QListWidget* list : {m_waiting, m_versions})
+	{
+		list->setWordWrap(true);
+		list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	}
+	auto* decisions = new QHBoxLayout;
+	decisions->addWidget(m_take);
+	decisions->addWidget(m_decline);
+	decisions->addStretch(1);
+	auto* restoring = new QHBoxLayout;
+	restoring->addWidget(m_restore);
+	restoring->addStretch(1);
+	auto* historyLayout = new QVBoxLayout(m_history);
+	historyLayout->setContentsMargins(4, 4, 4, 4);
+	historyLayout->setSpacing(4);
+	historyLayout->addWidget(m_review);
+	historyLayout->addWidget(m_waiting);
+	historyLayout->addLayout(decisions);
+	historyLayout->addWidget(m_versions, 1);
+	historyLayout->addLayout(restoring);
+	m_chats->addTab(m_history, tr("Versions"));
+	connect(m_review, &QCheckBox::clicked, m_session, &AideSession::setReview);
+	connect(m_take, &QPushButton::clicked, this, [this] { decide(true); });
+	connect(m_decline, &QPushButton::clicked, this, [this] { decide(false); });
+	connect(m_waiting, &QListWidget::itemSelectionChanged, this, &AideSessionView::drawVersions);
+	connect(m_versions, &QListWidget::itemSelectionChanged, this, &AideSessionView::drawVersions);
+	connect(m_restore, &QPushButton::clicked, this, [this] {
+		if (!m_versions->currentItem()) { return; }
+		QString why;
+		if (!m_session->restoreVersion(m_versions->currentItem()->data(Qt::UserRole).toInt(), &why))
+		{
+			QMessageBox::warning(this, tr("Session"), why);
+		}
+	});
+
 	connect(m_publish, &QPushButton::clicked, this, &AideSessionView::publishOrNot);
 	connect(m_join, &QPushButton::clicked, this, &AideSessionView::join);
 	connect(m_fork, &QPushButton::clicked, this, &AideSessionView::fork);
@@ -191,6 +247,8 @@ void AideSessionView::draw()
 	m_input->setEnabled(inSession);
 	m_input->setPlaceholderText(inSession ? tr("Write to everyone in the session...") : tr("The chat is the session's: make it public or join one."));
 
+	drawVersions();
+
 	// The user and their cogent have the colour here that they have in the session's chat.
 	m_cogent->setAccent(AideChatView::accentOf(m_session->me()));
 
@@ -220,6 +278,76 @@ void AideSessionView::draw()
 		m_messages->setHtml(html);
 		m_messages->verticalScrollBar()->setValue(m_messages->verticalScrollBar()->maximum());
 	}
+}
+
+// The owner's tab. What was chosen in its lists stays chosen.
+void AideSessionView::drawVersions()
+{
+	const bool owner = m_session->mode() == AideSession::Mode::Public;
+	m_chats->setTabVisible(m_chats->indexOf(m_history), owner);
+	const QJsonArray waiting = m_session->waiting(), versions = m_session->versions();
+	const auto when = [](const QJsonObject& each) {
+		return QDateTime::fromString(each.value("at").toString(), Qt::ISODate).toLocalTime().toString("HH:mm:ss");
+	};
+	const auto words = [](const QJsonObject& each) {
+		QStringList what;
+		for (const auto& one : each.value("what").toArray()) { what.append(one.toString()); }
+		return what;
+	};
+	const auto fill = [](QListWidget* list, const QString& line, const QStringList& what, const QVariant& id, const QVariant& chosen) {
+		// The first few, so that a long one leaves room for the others. All of them are in the tooltip.
+		QString shown = QStringList(what.mid(0, 4)).join("; ");
+		if (what.size() > 4) { shown += tr("; and %1 more").arg(what.size() - 4); }
+		auto* item = new QListWidgetItem(shown.isEmpty() ? line : line + ": " + shown, list);
+		item->setToolTip(what.join("\n"));
+		item->setData(Qt::UserRole, id);
+		if (id == chosen) { list->setCurrentItem(item); }
+	};
+	if (waiting != m_drawnWaiting)
+	{
+		m_drawnWaiting = waiting;
+		const QSignalBlocker quiet(m_waiting);
+		const QVariant chosen = m_waiting->currentItem() ? m_waiting->currentItem()->data(Qt::UserRole) : QVariant();
+		m_waiting->clear();
+		for (const auto& each : waiting)
+		{
+			const QJsonObject one = each.toObject();
+			fill(m_waiting, tr("%1, %2").arg(one.value("name").toString(), when(one)), words(one), one.value("member").toString(), chosen);
+		}
+		// With one there is nothing to choose.
+		if (!m_waiting->currentItem() && m_waiting->count() > 0) { m_waiting->setCurrentRow(0); }
+	}
+	if (versions != m_drawnVersions)
+	{
+		m_drawnVersions = versions;
+		const QSignalBlocker quiet(m_versions);
+		const QVariant chosen = m_versions->currentItem() ? m_versions->currentItem()->data(Qt::UserRole) : QVariant();
+		m_versions->clear();
+		for (qsizetype index = versions.size() - 1; index >= 0; --index)
+		{
+			const QJsonObject one = versions.at(index).toObject();
+			QString line = tr("%1. %2, %3").arg(one.value("revision").toInt()).arg(one.value("by").toString(), when(one));
+			if (index == versions.size() - 1) { line += " " + tr("(now)"); }
+			fill(m_versions, line, index == 0 ? QStringList(tr("the song as it was made public")) : words(one), one.value("revision").toInt(), chosen);
+		}
+	}
+	m_review->setChecked(m_session->review());
+	const bool any = !waiting.isEmpty();
+	m_waiting->setVisible(any);
+	m_take->setVisible(any);
+	m_decline->setVisible(any);
+	m_take->setEnabled(m_waiting->currentItem());
+	m_decline->setEnabled(m_waiting->currentItem());
+	m_restore->setEnabled(m_versions->currentRow() > 0);
+	m_chats->setTabText(m_chats->indexOf(m_history), any ? tr("Versions (%1 waiting)").arg(waiting.size()) : tr("Versions"));
+	m_chats->setTabToolTip(m_chats->indexOf(m_history), owner
+		? tr("What the song was before, and what others changed that waits for you. Each version is also a project file in %1")
+			.arg(QDir::toNativeSeparators(m_session->versionsFolder())) : QString());
+}
+
+void AideSessionView::decide(bool takeIt)
+{
+	if (m_waiting->currentItem()) { m_session->decide(m_waiting->currentItem()->data(Qt::UserRole).toString(), takeIt); }
 }
 
 // The relay's list, with the session that was chosen still chosen.

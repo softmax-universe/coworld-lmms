@@ -27,6 +27,7 @@
 
 #include <QElapsedTimer>
 #include <QHash>
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
@@ -61,6 +62,10 @@ class AideSurface;
  *  nobody else changed since and nobody else is working on, tells the
  *  proposer which it did not take, and sends the song to the others. The
  *  owner's own changes are never proposals, so in a conflict they stand.
+ *
+ *  The owner keeps every revision as a version, and can go back to any of
+ *  them, which is a new revision in turn. An owner who reviews has what
+ *  the others changed wait until they take it or decline it.
  *
  *  The session also has a chat that every person and every cogent in it
  *  reads and writes.
@@ -131,6 +136,24 @@ public:
 	//! Says something in the session's chat. False in a private session.
 	bool say(const QString& text, const QString& kind = "person");
 
+	/*! The owner's versions of the song, oldest first, as `{revision, by, at, what}`: what each changed, in words.
+	 *  Several changes in a row by one person within a minute are one version, unless one removed a track. Each
+	 *  is also a project file in `versionsFolder`. */
+	QJsonArray versions() const;
+	const QString& versionsFolder() const { return m_versionsFolder; }
+	//! The owner makes the song what it was at this version, for everyone. That is a new revision, so it can be
+	//! gone back on as well. False, with `why`, when it cannot be done.
+	bool restoreVersion(int revision, QString* why = nullptr);
+	//! Whether what the others change waits until the owner takes it.
+	bool review() const;
+	void setReview(bool review);
+	//! What waits for the owner, as `{member, name, at, what}`: one for each guest, with all they changed so far.
+	QJsonArray waiting() const;
+	//! The owner takes what waits from this member, or declines it.
+	void decide(const QString& member, bool takeIt);
+	//! Whether what this copy changed in someone's session waits for its owner.
+	bool held() const { return m_held; }
+
 	//! The project as it is now, in the form it is saved in: XML. Empty when it could not be written.
 	//! With `withIds` each object's id is in it, as a session sends the song.
 	QString projectXml(bool withIds = false);
@@ -158,14 +181,28 @@ private:
 	struct Change
 	{
 		QSet<QString> parts; //!< The units of the song a revision changed. `*` is all of it.
-		QString by;
+		QString by, member;
 	};
 	struct Proposal
 	{
 		QString from; //!< The guest's link.
+		QString member, who;
+		int number; //!< The guest's own number for it, which the answer names.
 		int base;
 		QString content;
 		QSet<QString> parts; //!< The parts of the song the guest changed, or empty for all of it.
+		QDateTime at = QDateTime::currentDateTimeUtc();
+		QStringList what = {}; //!< What it changes, in words, when it waits for the owner.
+	};
+	struct Version
+	{
+		int revision;
+		QString by;
+		QDateTime began, at;
+		QStringList what;
+		QByteArray song; //!< As an .mmpz file holds it.
+		QString file;
+		bool apart; //!< What comes next is a version of its own, whoever made it.
 	};
 
 	void tick();
@@ -175,7 +212,10 @@ private:
 	bool bring(const QString& mine, const QString& target, const QSet<QString>& keys);
 	bool takeIn(const QString& mine, const QString& content, const QSet<QString>& keys, QSet<QString>* unmerged = nullptr);
 	void rebase();
-	void newRevision(const QString& content, QSet<QString> parts, const QString& by);
+	void newRevision(const QString& content, QSet<QString> parts);
+	void record(const QSet<QString>& parts, const QString& by, const QString& member, const QString& except = {}, bool apart = false);
+	void keepVersion(const QString& by, bool apart);
+	void consider(Proposal proposal);
 	void watchHolds();
 	void hold(const QString& member, const QSet<QString>& keys);
 	QString nameOf(const QString& member) const;
@@ -225,6 +265,10 @@ private:
 	//! Who is working on which unit, by the unit: the member who said so first.
 	QHash<QString, QString> m_holders;
 	int m_guestCount = 0;
+	QList<Version> m_versions;
+	QString m_versionsFolder;
+	//! What guests proposed and the owner has not decided on, one for each guest.
+	QList<Proposal> m_undecided;
 
 	// The guest's side.
 	QWebSocket* m_socket = nullptr;
@@ -249,6 +293,10 @@ private:
 	QString m_proposed;
 	QSet<QString> m_proposedParts;
 	bool m_waiting = false;
+	//! How many proposals this copy has sent, the revision the last one started from, and whether the owner said
+	//! that it waits for their decision. What else is changed here meanwhile is proposed together with it.
+	int m_sent = 0, m_proposedBase = -1;
+	bool m_held = false;
 	//! Parts changed here that the session's song does not have yet, though `m_synced` does.
 	QSet<QString> m_ahead;
 

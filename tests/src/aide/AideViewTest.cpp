@@ -22,6 +22,8 @@
  *
  */
 
+#include <QListWidget>
+#include <QTabWidget>
 #include <QTimer>
 #include <QProgressDialog>
 #include <QApplication>
@@ -40,6 +42,9 @@
 #include <QTextTable>
 #include <QtTest>
 
+#include "AideSurface.h"
+#include "AideSessionView.h"
+#include "AideSession.h"
 #include "AideChatView.h"
 #include "AideDescribe.h"
 #include "AideTestCogent.h"
@@ -229,7 +234,7 @@ private slots:
 		QVERIFY(!m_cogent->registration("sensors", "interface").contains("subscribe"));
 		// What the engine has, and what only a window can do: show, point_at, stop_pointing.
 		// And the session's two.
-		QCOMPARE(m_cogent->registered("actuators").size(), 34);
+		QCOMPARE(m_cogent->registered("actuators").size(), 35);
 
 		// Subscribed to, it is pushed at once as it is.
 		QVERIFY(m_cogent->subscribe("view").contains("result"));
@@ -901,6 +906,39 @@ private slots:
 			QCOMPARE(Engine::patternStore()->tracks().size(), inPatterns);
 			QCOMPARE(Engine::patternStore()->numOfPatterns(), patterns);
 		}
+	}
+
+	// The owner goes back to a version of the song in the Session window.
+	void theOwnerGoesBackToAVersion()
+	{
+		QTemporaryDir folder;
+		qputenv("LMMS_SESSION_DIR", folder.path().toUtf8());
+		qputenv("LMMS_SESSION_PORT", "0");
+		auto* session = getGUI()->findChild<AideSurface*>()->findChild<AideSession*>();
+		QWidget* view = getGUI()->getAideSessionView();
+		auto* tabs = view->findChild<QTabWidget*>("chats");
+		auto* list = view->findChild<QListWidget*>("versions");
+		auto* restore = view->findChild<QPushButton*>("restore");
+		QVERIFY(!tabs->isTabVisible(2));
+		Engine::getSong()->tempoModel().setValue(100);
+		QString why;
+		QVERIFY2(session->publish("Jam", &why), qPrintable(why));
+		QVERIFY(tabs->isTabVisible(2));
+		QCOMPARE(list->count(), 1);
+		QVERIFY(!restore->isEnabled());
+		Engine::getSong()->tempoModel().addJournalCheckPoint();
+		Engine::getSong()->tempoModel().setValue(123);
+		QTRY_COMPARE(list->count(), 2);
+		QVERIFY2(list->item(0)->text().contains("tempo 100 → 123"), qPrintable(list->item(0)->text()));
+		list->setCurrentRow(0);
+		QVERIFY(!restore->isEnabled());
+		list->setCurrentRow(1);
+		QVERIFY(restore->isEnabled());
+		restore->click();
+		QCOMPARE(Engine::getSong()->getTempo(), 100);
+		QCOMPARE(list->count(), 3);
+		session->makePrivate();
+		QVERIFY(!tabs->isTabVisible(2));
 	}
 
 	// In a session a change from someone else can load the whole song again while the user types. LMMS's own box

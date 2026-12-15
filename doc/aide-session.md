@@ -101,6 +101,33 @@ when a song was refused, and on joining. A whole load closes the editors, emptie
 a playing song again at the bar it was at. Because it is the wanted song that is loaded, not the sender's, what
 was changed here in other units stays even then.
 
+### Versions
+
+The owner's copy keeps every revision as a version: who made it, when, and what it changed, in words told from
+the two songs (`removed Pads`, `Sub bass: 2 clips, a control`, `tempo 172 → 140`). Changes one person makes in a
+row within a minute are one version, but a change that removes a track never takes the place of the version that
+still has it.
+
+- The Session window has them on the owner's third tab, newest first. "Go back to this version" makes the song
+  exactly what it was then, for everyone. That is a new revision, and what was there before it is a version
+  too, so going back can be gone back on.
+- Each is also a project file, `<sessions>/<title>-<id>-versions/0012 Ben.mmpz`, which LMMS opens like any other.
+  The list ends with the session; the files stay, and nothing deletes them.
+
+### The owner is asked first
+
+With "Ask me before others' changes go in" checked, a guest's proposal is not taken when it comes. It waits on
+the same tab until the owner takes it or declines it. It is off until it is checked, and then stays so.
+
+- The guest goes on working. What the others change is taken in there as ever, and what else the guest changes
+  is proposed together with what waits: one set of changes waits for each guest, always made from the newest
+  revision. When someone changes a unit that waits, theirs takes its place.
+- Taken, it is a revision by the guest. Declined, it is set back in the guest's copy, which first saves the song
+  with the changes to a file of its own and tells its user where.
+- To hear a change before deciding for good, take it, and go back to the version before if it is not wanted.
+- Only the user decides, in the window. A cogent reads what waits, and has no actuator for it, since what others
+  write in the chat could ask for it.
+
 ### Who is working on what
 
 A copy tells the session which units it is working on: what its undo journal says was just touched (a knob
@@ -151,9 +178,11 @@ project's XML without window places, compressed as an .mmpz file is (Qt's `qComp
 | --- | --- | --- |
 | guest | `{type: "join", name, fetch?}` | First frame. With `fetch` the guest only wants the song: it is welcomed and is no member. |
 | owner | `{type: "welcome", you, rev, project, by, session: {id, title, owner}, members, chat, holds}` | The song, who is there, the chat so far, and who is working on what. |
-| guest | `{type: "propose", base, project, parts}` | The song as the guest changed it, from revision `base`, and the units it changed. Without `parts`, all of it, which stands only from the current revision. |
-| owner | `{type: "accepted", rev, dropped, by, project?}` | To the proposer: the session is at revision `rev`. `dropped` is what was not taken, each as `{part, what, why}`. `project`, the song as it is now, comes when something was dropped or the proposal was made from an older revision. |
-| owner | `{type: "rejected", rev, project, by, why}` | To the proposer: none of it stands, and this is the song. |
+| guest | `{type: "propose", n, base, project, parts}` | `n` counts the guest's proposals, and the answer names it. The song as the guest changed it, from revision `base`, and the units it changed. Without `parts`, all of it, which stands only from the current revision. |
+| owner | `{type: "held", n}` | To the proposer: it waits for the owner. A later proposal has all of it in it, and takes its place. |
+| guest | `{type: "withdraw"}` | Nothing is left of what waited. Answered with `state` if it was decided on just before. |
+| owner | `{type: "accepted", n, rev, dropped, by, project?, declined?}` | To the proposer: the session is at revision `rev`. `dropped` is what was not taken, each as `{part, what, why}`. `project`, the song as it is now, comes when something was dropped or the proposal was made from an older revision. `declined`, what it changed in words, comes when the owner declined all of it. |
+| owner | `{type: "rejected", n, rev, project, by, why}` | To the proposer: none of it stands, and this is the song. |
 | owner | `{type: "state", rev, project, by, parts}` | To everyone but the one who made the change: the song as it is now, and the units that are new in it. |
 | guest | `{type: "hold", parts}` | The units this copy is working on now. An empty list lets go of all. |
 | owner | `{type: "holds", holds}` | To everyone, whenever it changes: `{member: [units]}`. |
@@ -178,7 +207,8 @@ Through a relay the same frames go, wrapped on the owner's side. To the relay, o
 
 | | |
 | --- | --- |
-| `session` (sensor, subscribed) | `mode`, and in a session `title`, `address`, `code`, `owner`, `members`, `revision`, `changed_by`. |
+| `session` (sensor, subscribed) | `mode`, and in a session `title`, `address`, `code`, `owner`, `members`, `revision`, `changed_by`. For the owner also the last ten `versions`, `review` and `waiting`; for a guest `waiting_for_owner`. |
+| `session_restore` (actuator) | Goes back to the version `revision`, for everyone. The owner's cogent only. |
 | `session_chat` (sensor, events and pull) | Each message as `{seq, from, kind, text, at, yours}`. |
 | `session_say` (actuator) | Says `text` in the session's chat as the user's cogent. The guide asks cogents to say what they are about to try, and to ask the others. |
 | `project_file` (sensor, pull) | The whole project: `{name, format, bytes, base64}` for an .mmpz, or with `{"format": "mmp"}` the XML in `xml`. The cogent writes it into its own workspace, where it can keep versions and compare them. |
@@ -312,6 +342,8 @@ tests/aide/session-live.py build ~/Pictures/lmms-session   # two real cogents, w
   undo checkpoint then, as it does for a knob or a clip; otherwise it is told when the change is first read.
 - **Undo does not know the session.** Undoing an object someone else has changed since puts back what you had,
   and that goes to the session as a change of yours.
+  LMMS's undo of a track that was added or removed makes the song's tracks again, and their controls have new
+  ids then, the same in every copy.
 - **Samples and plugins do not travel.** A project names its sample files and VSTs by path. A guest without
   them hears those tracks silent.
 - **LMMS adds to a project by itself**, as when the pattern editor first shows a pattern and makes its clips.

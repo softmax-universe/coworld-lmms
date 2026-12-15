@@ -153,8 +153,8 @@ private slots:
 	{
 		QCOMPARE(m_cogent->registered("sensors").mid(m_cogent->registered("sensors").size() - 3),
 			(QStringList{"session", "session_chat", "project_file"}));
-		QCOMPARE(m_cogent->registered("actuators").mid(m_cogent->registered("actuators").size() - 2),
-			(QStringList{"session_say", "load_project_file"}));
+		QCOMPARE(m_cogent->registered("actuators").mid(m_cogent->registered("actuators").size() - 3),
+			(QStringList{"session_say", "session_restore", "load_project_file"}));
 		QTRY_COMPARE(m_cogent->newest("session"), (QJsonObject{{"mode", "private"}, {"you", "Ana"}}));
 		QCOMPARE(m_session->members().size(), 0);
 		// Nobody to say it to.
@@ -278,7 +278,68 @@ private slots:
 		QCOMPARE(m_session->revision(), 5);
 		QVERIFY(guest.next("state", 100).isEmpty());
 
+		// Each is a version: the owner's two changes in a row are one. The cogent goes back to one for its user.
+		const QJsonArray versions = m_cogent->newest("session").value("versions").toArray();
+		QStringList kept;
+		for (const auto& each : versions)
+		{
+			const QJsonObject version = each.toObject();
+			QStringList what;
+			for (const auto& one : version.value("what").toArray()) { what.append(one.toString()); }
+			kept.append(QString("%1 %2 %3").arg(version.value("revision").toInt()).arg(version.value("by").toString(), what.join("; ")));
+		}
+		QCOMPARE(kept, (QStringList{"1 Ana ", "3 Ana tempo 100 → 112", "4 Ben tempo 112 → 122", "5 Ana tempo 122 → 90"}));
+		QCOMPARE(QDir(m_session->versionsFolder()).entryList(QDir::Files),
+			(QStringList{"0001 Ana.mmpz", "0003 Ana.mmpz", "0004 Ben.mmpz", "0005 Ana.mmpz"}));
+		QCOMPARE(AideTestCogent::kindOf(actuate("session_restore", {{"revision", 2}})), QString("failed"));
+		QVERIFY(actuate("session_restore", {{"revision", 4}}).contains("result"));
+		QCOMPARE(tempo(), 122);
+		const QJsonObject back = guest.next("state");
+		QCOMPARE(back.value("rev").toInt(), 6);
+		QVERIFY(unpacked(back.value("project")).contains("bpm=\"122\""));
+		QVERIFY(guest.next("chat").value("message").toObject().value("text").toString().contains("went back to version 4"));
+		QVERIFY(m_session->restoreVersion(5));
+		QCOMPARE(tempo(), 90);
+		QCOMPARE(guest.next("state").value("rev").toInt(), 7);
+		QVERIFY(!guest.next("chat").isEmpty());
+
+		// The owner is asked first. A later proposal takes the place of the one that waits, and each answer names
+		// the proposal it is to.
+		m_session->setReview(true);
+		guest.send({{"type", "propose"}, {"n", 11}, {"base", 7}, {"project", packed(atTempo(song, 131))}});
+		QCOMPARE(guest.next("held").value("n").toInt(), 11);
+		guest.send({{"type", "propose"}, {"n", 12}, {"base", 7}, {"project", packed(atTempo(song, 132))}});
+		QCOMPARE(guest.next("held").value("n").toInt(), 12);
+		QCOMPARE(tempo(), 90);
+		QCOMPARE(m_session->waiting().size(), 1);
+		QTRY_COMPARE(m_cogent->newest("session").value("waiting").toArray().size(), 1);
+		QCOMPARE(m_session->waiting().first().toObject().value("what").toArray().first().toString(), QString("tempo 90 → 132"));
+		m_session->decide(me, true);
+		const QJsonObject tookIt = guest.next("accepted");
+		QCOMPARE(tookIt.value("n").toInt(), 12);
+		QCOMPARE(tookIt.value("rev").toInt(), 8);
+		QCOMPARE(tempo(), 132);
+		QVERIFY(guest.next("chat").value("message").toObject().value("text").toString().contains("took what Ben changed"));
+		guest.send({{"type", "propose"}, {"n", 13}, {"base", 8}, {"project", packed(atTempo(song, 133))}});
+		QVERIFY(!guest.next("held").isEmpty());
+		m_session->decide(me, false);
+		const QJsonObject declined = guest.next("accepted");
+		QCOMPARE(declined.value("rev").toInt(), 8);
+		QCOMPARE(declined.value("declined").toArray().size(), 1);
+		QVERIFY(unpacked(declined.value("project")).contains("bpm=\"132\""));
+		// One who withdraws what was decided on gets the song as it is.
+		guest.send({{"type", "withdraw"}});
+		QCOMPARE(guest.next("state").value("rev").toInt(), 8);
+		QCOMPARE(tempo(), 132);
+		m_session->setReview(false);
+		QVERIFY(m_session->restoreVersion(5));
+		QCOMPARE(tempo(), 90);
+		QVERIFY(!guest.next("state").isEmpty());
+		QVERIFY(!guest.next("chat").isEmpty());
+
 		// The chat: a person and two cogents.
+		QTRY_COMPARE(m_cogent->events("session_chat").last().toObject().value("seq").toInt(),
+			m_session->messages().last().toObject().value("seq").toInt());
 		const qsizetype heard = m_cogent->events("session_chat").size();
 		guest.send({{"type", "say"}, {"text", "I'll try a walking bass."}, {"kind", "cogent"}});
 		const QJsonObject said = guest.next("chat").value("message").toObject();
@@ -309,7 +370,7 @@ private slots:
 		taker.send({{"type", "join"}, {"name", "Cy"}, {"fetch", true}});
 		const QJsonObject taken = taker.next("welcome");
 		QVERIFY(unpacked(taken.value("project")).contains("bpm=\"90\""));
-		QCOMPARE(taken.value("chat").toArray().size(), 4);
+		QCOMPARE(taken.value("chat").toArray().size(), 8);
 		QCOMPARE(m_session->members().size(), 2);
 		other.close();
 

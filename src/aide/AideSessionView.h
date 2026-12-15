@@ -25,6 +25,7 @@
 #ifndef LMMS_GUI_AIDE_SESSION_VIEW_H
 #define LMMS_GUI_AIDE_SESSION_VIEW_H
 
+#include <QJsonArray>
 #include <QString>
 #include <QWidget>
 
@@ -52,7 +53,9 @@ class AideChatView;
 //! the public sessions on the relay and joins, forks or leaves one, and
 //! reads and writes the session's chat. Beside that chat, on a tab of its
 //! own, is the user's chat with their own cogent. Each person has a colour
-//! in both, which their cogent shares.
+//! in both, which their cogent shares. The owner of a session has a third
+//! tab: the song's versions, to go back to one, and what the others changed
+//! that waits for the owner to take it.
 class AideSessionView : public QWidget
 {
 	Q_OBJECT
@@ -62,6 +65,8 @@ public:
 private:
 	void draw();
 	void drawSessions();
+	void drawVersions();
+	void decide(bool takeIt);
 	//! The code of the session chosen in the list, or the address or code the user types when none is.
 	QString chosenOrAsked(const QString& what);
 	void publishOrNot();
@@ -89,10 +94,19 @@ private:
 	AideChatView* m_cogent;
 	QTextBrowser* m_messages;
 	QLineEdit* m_input;
+	//! The owner's tab.
+	QWidget* m_history;
+	QCheckBox* m_review;
+	QListWidget* m_waiting;
+	QPushButton* m_take;
+	QPushButton* m_decline;
+	QListWidget* m_versions;
+	QPushButton* m_restore;
 	AideSurface* m_surface;
 	//! Why the last thing asked for did not work, until the next works.
 	QString m_note;
 	QString m_drawn;
+	QJsonArray m_drawnVersions, m_drawnWaiting;
 };
 
 } // namespace gui

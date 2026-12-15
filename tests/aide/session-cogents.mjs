@@ -205,7 +205,7 @@ try {
   // framed in it. Ana, the owner, has the first colour and Ben the second.
   for (const person of [ana, ben]) {
     const ui = await person.user({ session_ui: { list: true } }, 'session_ui')
-    assert.deepEqual(ui.tabs, ['Everyone', 'Your cogent'])
+    assert.deepEqual(ui.tabs.slice(0, 2), ['Everyone', 'Your cogent'])
     const everyone = ui.chats[0]
     const framed = accent => everyone.split(`bgcolor="${accent}"`).length - 1
     assert.equal(framed('#4f9dff'), 1, `${person.name} sees Ana's cogent framed in Ana's colour`)

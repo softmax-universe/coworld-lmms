@@ -73,6 +73,8 @@ constexpr quint16 DefaultPort = 7464;
 constexpr int MessagesKept = 500;
 // For how many revisions back the owner knows which parts each changed, to take a proposal made from one.
 constexpr int RevisionsKept = 64;
+// For how long the changes one person makes in a row are one version of the song.
+constexpr int VersionSeconds = 60;
 constexpr int TextLimit = 16 * 1024;
 
 // The elements of a project that carry a window's place, and the attributes that are the place. Where a
@@ -602,6 +604,73 @@ QStringList whatAre(const QSet<QString>& keys)
 	return what;
 }
 
+/*! What the song `is` has in the units `keys` that the song `was` had not, in words, told from the two alone:
+ *  a line for each track, and one for each other part of the song. */
+QStringList whatChanged(const Units& was, const Units& is, const QSet<QString>& keys)
+{
+	const auto say = [](const char* text) { return AideSession::tr(text); };
+	if (!was.ok || !is.ok || keys.contains("*")) { return {say("the whole song")}; }
+	QHash<QString, QString> trackOfModel;
+	for (const Units* song : {&was, &is})
+	{
+		for (auto track = song->tracks.constBegin(); track != song->tracks.constEnd(); ++track)
+		{
+			eachModel(track.value(), [&](const QString& id, QDomElement, const QString&) { trackOfModel.insert(id, track.key()); });
+		}
+	}
+	struct Touched { int clips = 0, controls = 0; bool own = false; };
+	QHash<QString, Touched> touched;
+	QStringList song;
+	int others = 0;
+	bool mixer = keys.contains("mixer");
+	for (const QString& key : keys)
+	{
+		const QString id = key.mid(2);
+		if (key.startsWith("t:")) { touched[id].own = true; }
+		else if (key.startsWith("c:")) { ++touched[is.clipTrack.value(id, was.clipTrack.value(id))].clips; }
+		else if (key.startsWith("m:"))
+		{
+			if (trackOfModel.contains(id)) { ++touched[trackOfModel.value(id)].controls; continue; }
+			const Site site = is.models.value(id, was.models.value(id));
+			const QString name = site.attribute == "value" ? site.element.tagName() : site.attribute;
+			const QString change = QString(" %1 → %2").arg(was.text.value(key), is.text.value(key));
+			if (name == "bpm") { song.append(say("tempo") + change); }
+			else if (name == "mastervol") { song.append(say("master volume") + change); }
+			else if (name == "masterpitch") { song.append(say("master pitch") + change); }
+			else
+			{
+				bool inMixer = false;
+				for (QDomNode at = site.element; !at.isNull(); at = at.parentNode()) { inMixer = inMixer || at.nodeName() == "mixer"; }
+				if (inMixer) { mixer = true; }
+				else { ++others; }
+			}
+		}
+	}
+	song.sort();
+	if (mixer) { song.append(say("the mixer")); }
+	if (keys.contains("order")) { song.append(say("the order of the tracks")); }
+	if (others || keys.contains("head") || keys.contains("rest")) { song.append(say("other settings of the song")); }
+	QStringList lines;
+	// The tracks that went first: that is what someone who looks for a lost one looks for.
+	for (const QString& id : was.order)
+	{
+		if (!is.tracks.contains(id) && touched.contains(id)) { lines.append(say("removed %1").arg(was.tracks.value(id).attribute("name"))); }
+	}
+	for (const QString& id : is.order)
+	{
+		if (!touched.contains(id)) { continue; }
+		const QString name = is.tracks.value(id).attribute("name");
+		if (!was.tracks.contains(id)) { lines.append(say("added %1").arg(name)); continue; }
+		const Touched& how = touched[id];
+		QStringList parts;
+		if (how.clips) { parts.append(how.clips == 1 ? say("a clip") : say("%1 clips").arg(how.clips)); }
+		if (how.controls) { parts.append(how.controls == 1 ? say("a control") : say("%1 controls").arg(how.controls)); }
+		if (how.own) { parts.append(say("its settings")); }
+		lines.append(QString("%1: %2").arg(name, parts.join(", ")));
+	}
+	return lines + song;
+}
+
 // The units a checkpoint of `object` says are being worked on.
 QSet<QString> keysOf(JournallingObject* object)
 {
@@ -813,7 +882,8 @@ QString AideSession::status() const
 		return tr("Joining %1...").arg(m_address);
 	case Mode::Joined:
 		return tr("In %1's session \"%2\". %n in the session.", nullptr, m_members.size()).arg(m_owner, m_title)
-			+ " " + tr("Revision %1.").arg(m_revision) + working();
+			+ " " + tr("Revision %1.").arg(m_revision) + (m_held ? " " + tr("What you changed waits until %1 takes it.").arg(m_owner) : QString())
+			+ working();
 	}
 	return {};
 }
@@ -846,6 +916,15 @@ QJsonObject AideSession::describe() const
 	const QJsonArray others = editing();
 	if (!others.isEmpty()) { described.insert("editing", others); }
 	if (!m_notTaken.isEmpty()) { described.insert("not_taken", m_notTaken); }
+	if (m_held) { described.insert("waiting_for_owner", true); }
+	if (m_mode == Mode::Public)
+	{
+		QJsonArray newest = versions();
+		while (newest.size() > 10) { newest.removeFirst(); }
+		described.insert("versions", newest);
+		described.insert("review", review());
+		if (!m_undecided.isEmpty()) { described.insert("waiting", waiting()); }
+	}
 	return described;
 }
 
@@ -1289,48 +1368,232 @@ void AideSession::tick()
 			// does not rest.
 			if (content == m_seen || playing)
 			{
-				if (m_mode == Mode::Public) { newRevision(content, parts, name()); }
+				if (m_mode == Mode::Public) { newRevision(content, parts); }
 				else if (!m_waiting)
 				{
 					parts += m_ahead;
 					if (parts.isEmpty()) { m_synced = content; }
+					// It waits for the owner as it is, made from the song as it is now.
+					else if (m_held && content == m_proposed && m_revision == m_proposedBase) { m_pending.clear(); }
 					else
 					{
 						m_ahead.clear();
 						m_proposed = content;
 						m_proposedParts = parts;
+						m_proposedBase = m_revision;
 						m_waiting = true;
 						m_pending.clear();
 						m_touched.clear();
-						sendTo(m_socket, {{"type", "propose"}, {"base", m_revision}, {"project", packed(content)},
+						sendTo(m_socket, {{"type", "propose"}, {"n", ++m_sent}, {"base", m_revision}, {"project", packed(content)},
 							{"parts", partList(parts)}});
 					}
 				}
 			}
 			else { m_sinceEdit.restart(); }
 		}
-		else { m_pending.clear(); }
+		else
+		{
+			m_pending.clear();
+			if (m_held && !m_waiting)
+			{
+				// Nothing is left of what waited: the owner's own changes took its place here.
+				m_held = false;
+				++m_sent;
+				sendTo(m_socket, {{"type", "withdraw"}});
+				emit changed();
+			}
+		}
 		m_seen = content;
 	}
 
 	// The owner takes what the guests proposed, one at a time, in the order it came.
-	while (m_mode == Mode::Public && !m_proposals.isEmpty()) { take(m_proposals.takeFirst()); }
+	while (m_mode == Mode::Public && !m_proposals.isEmpty()) { consider(m_proposals.takeFirst()); }
 }
 
 // The owner's copy has a new song: everyone else gets it, and is told which units of it are new.
-void AideSession::newRevision(const QString& content, QSet<QString> parts, const QString& by)
+void AideSession::newRevision(const QString& content, QSet<QString> parts)
 {
 	if (Engine::getSong()->isPlaying()) { dropAutomated(parts); }
 	m_synced = content;
 	m_pending.clear();
 	m_touched.clear();
 	if (parts.isEmpty()) { return; }
+	record(parts, name(), m_me);
+	emit changed();
+}
+
+// The song as it is now (`m_synced`) is the next revision: it is kept as a version, and everyone but the one it
+// came from is sent it.
+void AideSession::record(const QSet<QString>& parts, const QString& by, const QString& member, const QString& except, bool apart)
+{
 	++m_revision;
-	m_changes.insert(m_revision, {parts, by});
+	m_changes.insert(m_revision, {parts, by, member});
 	m_changes.remove(m_revision - RevisionsKept);
 	m_changedBy = by;
-	toAll({{"type", "state"}, {"rev", m_revision}, {"project", packed(content)}, {"by", by}, {"parts", partList(parts)}});
+	keepVersion(by, apart);
+	toAll({{"type", "state"}, {"rev", m_revision}, {"project", packed(m_synced)}, {"by", by}, {"parts", partList(parts)}}, except);
+}
+
+// ---- The versions, and what waits for the owner ----
+
+void AideSession::keepVersion(const QString& by, bool apart)
+{
+	const QDateTime now = QDateTime::currentDateTimeUtc();
+	const Units is = unitsOf(m_synced);
+	const auto song = [](const Version& version) { return unitsOf(QString::fromUtf8(qUncompress(version.song))); };
+	Version version{m_revision, by, now, now, {}, qCompress(m_synced.toUtf8()), {}, apart};
+	if (!m_versions.isEmpty())
+	{
+		Units was = song(m_versions.last());
+		bool removes = false;
+		for (const QString& track : was.order) { removes = removes || !is.tracks.contains(track); }
+		const Version& last = m_versions.last();
+		// A change that takes a track out never takes the place of the version that still has it.
+		if (!apart && !last.apart && last.by == by && !removes && last.began.secsTo(now) < VersionSeconds)
+		{
+			version.began = last.began;
+			QFile::remove(last.file);
+			m_versions.removeLast();
+			was = song(m_versions.last());
+		}
+		version.what = whatChanged(was, is, changedKeys(was, is));
+	}
+	version.file = QDir(m_versionsFolder).filePath(QString("%1 %2.mmpz").arg(m_revision, 4, 10, QChar('0')).arg(fileSafe(by)));
+	// So that they outlast this LMMS. Without the file the version is still here.
+	QFile file(version.file);
+	if (!QDir().mkpath(m_versionsFolder) || !file.open(QIODevice::WriteOnly) || file.write(version.song) != version.song.size())
+	{
+		qWarning("The version could not be written to %s.", qPrintable(version.file));
+	}
+	m_versions.append(version);
+}
+
+QJsonArray AideSession::versions() const
+{
+	QJsonArray list;
+	for (const Version& version : m_versions)
+	{
+		list.append(QJsonObject{{"revision", version.revision}, {"by", version.by}, {"at", version.at.toString(Qt::ISODate)},
+			{"what", QJsonArray::fromStringList(version.what)}});
+	}
+	return list;
+}
+
+bool AideSession::restoreVersion(int revision, QString* why)
+{
+	const auto fail = [why](const QString& reason) {
+		if (why) { *why = reason; }
+		return false;
+	};
+	if (m_mode != Mode::Public) { return fail(tr("Only the owner of a session has its versions.")); }
+	const Song* song = Engine::getSong();
+	if (song->isLoadingProject() || song->isExporting()) { return fail(tr("LMMS is loading or exporting a song.")); }
+	QString wanted;
+	for (const Version& version : m_versions)
+	{
+		if (version.revision == revision) { wanted = QString::fromUtf8(qUncompress(version.song)); }
+	}
+	if (wanted.isEmpty()) { return fail(tr("There is no version %1.").arg(revision)); }
+	QString mine;
+	if (!readLocal(mine)) { return fail(tr("The song could not be read.")); }
+	// What is here and not sent yet is a version too, so nothing is lost by this.
+	if (!m_settle && mine != m_synced) { newRevision(mine, changedKeys(m_synced, mine)); }
+	const QString before = m_synced;
+	const QSet<QString> keys = changedKeys(mine, wanted);
+	if (keys.isEmpty()) { return true; }
+	// All of it, as it was: nothing of the song as it is now is merged in.
+	if (bring(mine, wanted, keys)) { rebase(); }
+	else if (!replaceSong(wanted)) { return fail(tr("The version could not be loaded.")); }
+	record(changedKeys(before, m_synced), name(), m_me, {}, true);
+	m_versions.last().what.prepend(tr("went back to version %1").arg(revision));
+	addMessage(stamped({}, {}, "session", tr("%1 went back to version %2 of the song.").arg(name()).arg(revision)));
+	emit songReplaced(m_revision);
 	emit changed();
+	return true;
+}
+
+bool AideSession::review() const { return ConfigManager::inst()->value("session", "review").toInt() != 0; }
+
+void AideSession::setReview(bool review)
+{
+	ConfigManager::inst()->setValue("session", "review", QString::number(review));
+	emit changed();
+}
+
+QJsonArray AideSession::waiting() const
+{
+	QJsonArray list;
+	for (const Proposal& proposal : m_undecided)
+	{
+		list.append(QJsonObject{{"member", proposal.member}, {"name", proposal.who}, {"at", proposal.at.toString(Qt::ISODate)},
+			{"what", QJsonArray::fromStringList(proposal.what)}});
+	}
+	return list;
+}
+
+// What a guest proposed is taken, or waits for the owner when they review. It has everything in it that the same
+// guest proposed before and that still waits, and so takes its place.
+void AideSession::consider(Proposal proposal)
+{
+	if (!m_guests.contains(proposal.from)) { return; }
+	for (qsizetype index = 0; index < m_undecided.size(); ++index)
+	{
+		if (m_undecided.at(index).member == proposal.member) { m_undecided.removeAt(index); break; }
+	}
+	const bool whole = proposal.parts.isEmpty() || proposal.parts.contains("*");
+	const Units was = unitsOf(m_synced), is = unitsOf(proposal.content);
+	// What could not be taken is refused at once, as without a review.
+	if (!review() || !was.ok || !is.ok || (whole && proposal.base != m_revision))
+	{
+		take(proposal);
+		emit changed();
+		return;
+	}
+	const QSet<QString> differing = changedKeys(was, is);
+	proposal.parts = whole ? differing : proposal.parts & differing;
+	if (proposal.parts.isEmpty())
+	{
+		// The session's song has all of it.
+		QJsonObject answer{{"type", "accepted"}, {"n", proposal.number}, {"rev", m_revision}, {"dropped", QJsonArray()}, {"by", m_changedBy}};
+		if (proposal.base != m_revision) { answer.insert("project", packed(m_synced)); }
+		sendGuest(proposal.from, answer);
+	}
+	else
+	{
+		proposal.what = whatChanged(was, is, proposal.parts);
+		m_undecided.append(proposal);
+		sendGuest(proposal.from, {{"type", "held"}, {"n", proposal.number}});
+	}
+	emit changed();
+}
+
+void AideSession::decide(const QString& member, bool takeIt)
+{
+	const Song* song = Engine::getSong();
+	if (song->isLoadingProject() || song->isExporting()) { return; }
+	for (qsizetype index = 0; index < m_undecided.size(); ++index)
+	{
+		if (m_undecided.at(index).member != member) { continue; }
+		const Proposal proposal = m_undecided.takeAt(index);
+		if (takeIt)
+		{
+			const int before = m_revision;
+			take(proposal);
+			if (m_revision != before)
+			{
+				addMessage(stamped({}, {}, "session", tr("%1 took what %2 changed: %3.").arg(m_owner, proposal.who, proposal.what.join("; "))));
+			}
+		}
+		else
+		{
+			QJsonArray dropped;
+			for (const QString& part : proposal.parts) { dropped.append(QJsonObject{{"part", part}}); }
+			sendGuest(proposal.from, {{"type", "accepted"}, {"n", proposal.number}, {"rev", m_revision}, {"dropped", dropped},
+				{"by", m_changedBy}, {"project", packed(m_synced)}, {"declined", QJsonArray::fromStringList(proposal.what)}});
+		}
+		emit changed();
+		return;
+	}
 }
 
 /*! The owner takes what a guest proposed, unit by unit. A unit that someone else changed since the revision
@@ -1338,15 +1601,13 @@ void AideSession::newRevision(const QString& content, QSet<QString> parts, const
  *  told which, and why, and has the session's own there. The rest of the proposal stands. */
 void AideSession::take(const Proposal& proposal)
 {
-	const auto guest = m_guests.constFind(proposal.from);
-	if (guest == m_guests.constEnd()) { return; }
-	const QString who = guest->value("name").toString();
-	const QString member = guest->value("id").toString();
+	const QString who = proposal.who;
+	const QString member = proposal.member;
 	// What the owner changed and has not sent yet goes first, so it stands.
 	QString mine;
-	if (!m_settle && readLocal(mine) && mine != m_synced) { newRevision(mine, changedKeys(m_synced, mine), name()); }
+	if (!m_settle && readLocal(mine) && mine != m_synced) { newRevision(mine, changedKeys(m_synced, mine)); }
 	const auto refuse = [this, &proposal](const QString& why) {
-		sendGuest(proposal.from, {{"type", "rejected"}, {"rev", m_revision}, {"project", packed(m_synced)},
+		sendGuest(proposal.from, {{"type", "rejected"}, {"n", proposal.number}, {"rev", m_revision}, {"project", packed(m_synced)},
 			{"by", m_changedBy}, {"why", why}});
 	};
 	QSet<QString> keys = proposal.parts;
@@ -1364,6 +1625,8 @@ void AideSession::take(const Proposal& proposal)
 	for (int revision = proposal.base + 1; revision <= m_revision; ++revision)
 	{
 		const auto since = m_changes.constFind(revision);
+		// What the same guest changed before, this proposal was made on top of.
+		if (since != m_changes.constEnd() && since->member == member) { continue; }
 		if (since == m_changes.constEnd() || since->parts.contains("*"))
 		{
 			return refuse(tr("The song was changed by someone else first."));
@@ -1375,6 +1638,13 @@ void AideSession::take(const Proposal& proposal)
 		const QString holder = m_holders.value(key);
 		if (!holder.isEmpty() && holder != member) { drop(key, tr("%1 is working on it.").arg(nameOf(holder))); }
 	}
+	// A track that is new goes where the guest has it, not last: which pattern a pattern track is goes by its place.
+	bool ordered = keys.contains("order") || keys.contains("*") || keys.isEmpty();
+	for (int revision = proposal.base + 1; revision <= m_revision && !ordered; ++revision)
+	{
+		ordered = m_changes.value(revision).parts.contains("order");
+	}
+	if (!ordered) { keys.insert("order"); }
 	const QString before = m_synced;
 	if (keys.contains("*"))
 	{
@@ -1391,14 +1661,11 @@ void AideSession::take(const Proposal& proposal)
 		}
 		for (const QString& key : unmerged) { drop(key, tr("What it is part of is not in the song any more.")); }
 	}
-	QJsonObject answer{{"type", "accepted"}, {"dropped", dropped}, {"by", who}};
+	QJsonObject answer{{"type", "accepted"}, {"n", proposal.number}, {"dropped", dropped}, {"by", who}};
 	if (!keys.isEmpty())
 	{
 		if (!keys.contains("*")) { keys += changedKeys(before, m_synced); }
-		++m_revision;
-		m_changes.insert(m_revision, {keys, who});
-		m_changes.remove(m_revision - RevisionsKept);
-		m_changedBy = who;
+		record(keys, who, member, proposal.from);
 	}
 	answer.insert("rev", m_revision);
 	// The proposer has its own change already. Where the song had moved on, or not all of it was taken, it
@@ -1406,8 +1673,6 @@ void AideSession::take(const Proposal& proposal)
 	if (!current || !dropped.isEmpty()) { answer.insert("project", packed(m_synced)); }
 	sendGuest(proposal.from, answer);
 	if (keys.isEmpty()) { return; }
-	toAll({{"type", "state"}, {"rev", m_revision}, {"project", packed(m_synced)}, {"by", who}, {"parts", partList(keys)}},
-		proposal.from);
 	emit songReplaced(m_revision);
 	emit changed();
 }
@@ -1463,6 +1728,8 @@ bool AideSession::publish(const QString& title, QString* why, bool listed)
 	m_revision = 1;
 	m_members = {QJsonObject{{"id", m_me}, {"name", m_owner}, {"owner", true}}};
 	readLocal(m_synced);
+	m_versionsFolder = folder.filePath(QString("%1-%2-versions").arg(fileSafe(m_title), m_id));
+	keepVersion(m_owner, true);
 	m_seen = m_synced;
 	m_settle = false;
 	m_edits = m_holdEdits = Engine::projectJournal()->editCount();
@@ -1576,8 +1843,24 @@ void AideSession::fromGuest(const QString& link, const QJsonObject& frame)
 	if (guest == m_guests.constEnd()) { return; }
 	if (type == "propose")
 	{
-		m_proposals.append({link, frame.value("base").toInt(), unpacked(frame.value("project").toString()),
-			partsIn(frame.value("parts"))});
+		m_proposals.append({link, guest->value("id").toString(), guest->value("name").toString(), frame.value("n").toInt(),
+			frame.value("base").toInt(), unpacked(frame.value("project").toString()), partsIn(frame.value("parts"))});
+	}
+	else if (type == "withdraw")
+	{
+		const QString id = guest->value("id").toString();
+		bool undecided = false;
+		for (qsizetype index = 0; index < m_undecided.size() && !undecided; ++index)
+		{
+			undecided = m_undecided.at(index).member == id;
+			if (undecided) { m_undecided.removeAt(index); }
+		}
+		// Decided on just before: the guest passed over that answer, and gets the song as it is.
+		if (!undecided)
+		{
+			sendGuest(link, {{"type", "state"}, {"rev", m_revision}, {"project", packed(m_synced)}, {"by", m_changedBy}, {"parts", QJsonArray{"*"}}});
+		}
+		emit changed();
 	}
 	else if (type == "hold") { hold(guest->value("id").toString(), partsIn(frame.value("parts"))); }
 	else if (type == "say")
@@ -1810,12 +2093,24 @@ void AideSession::fromOwner(const QJsonObject& frame)
 		return;
 	}
 	if (m_mode != Mode::Joined) { return; }
-	if (type == "state" || type == "rejected")
+	// An answer to a proposal that a later one has taken the place of: the answer to that one is on its way.
+	if (frame.contains("n") && frame.value("n").toInt() != m_sent) { return; }
+	if (type == "held")
+	{
+		// What was proposed is still only this copy's. The session goes on: what others change is taken in here,
+		// and what changes here is proposed together with what waits.
+		m_waiting = false;
+		m_held = true;
+		m_synced = m_proposed;
+		m_ahead = m_proposedParts;
+		emit changed();
+	}
+	else if (type == "state" || type == "rejected")
 	{
 		const int revision = frame.value("rev").toInt();
-if (type == "rejected")
+		if (type == "rejected")
 		{
-			m_waiting = false;
+			m_waiting = m_held = false;
 			note(tr("What you changed was not taken into the session's song, and is set back here. %1")
 				.arg(frame.value("why").toString()));
 		}
@@ -1833,13 +2128,35 @@ if (type == "rejected")
 	}
 	else if (type == "accepted")
 	{
-		m_waiting = false;
+		const bool waited = m_held && !m_waiting;
 		const int revision = frame.value("rev").toInt();
-		if (revision != m_revision) { m_changedBy = name(); }
-		m_revision = revision;
 		// What was proposed is what this copy compares with now. The units of it that the owner did not
 		// take are set to the session's own: they arrive with the song the answer carries.
-		m_synced = m_proposed;
+		if (!waited) { m_synced = m_proposed; }
+		// It waited, and this copy went on from there. If it took in a change of someone else's since, all that
+		// is ahead is proposed once more, and the owner finds that the session has it.
+		else if (m_revision == m_proposedBase) { m_ahead -= m_proposedParts; }
+		m_waiting = m_held = false;
+		if (revision != m_revision) { m_changedBy = name(); }
+		m_revision = revision;
+		const bool declined = frame.contains("declined");
+		if (declined)
+		{
+			// It is set back here, and may be hours of work: a copy of the song with it is kept.
+			const QString file = QDir(sessionsFolder()).filePath(QString("%1-%2-%3.mmpz").arg(fileSafe(m_title), m_id,
+				QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss")));
+			const bool saved = Engine::getSong()->saveProjectFile(file);
+			QStringList what;
+			QJsonArray parts;
+			for (const auto& each : frame.value("declined").toArray())
+			{
+				what.append(each.toString());
+				parts.append(QJsonObject{{"what", each}, {"why", tr("%1 declined it.").arg(m_owner)}});
+			}
+			m_notTaken = QJsonObject{{"revision", revision}, {"parts", parts}};
+			note(tr("%1 did not take what you changed, and it is set back here: %2.").arg(m_owner, what.join("; "))
+				+ (saved ? " " + tr("The song with your changes is kept in %1").arg(file) : QString()));
+		}
 		const QJsonArray dropped = frame.value("dropped").toArray();
 		if (frame.contains("project"))
 		{
@@ -1848,7 +2165,7 @@ if (type == "rejected")
 			m_arrivedRevision = revision;
 			m_arrivedBy = m_changedBy;
 		}
-		notTaken(dropped, revision);
+		if (!declined) { notTaken(dropped, revision); }
 		emit changed();
 	}
 	else if (type == "holds")
@@ -1927,6 +2244,12 @@ void AideSession::reset(Mode mode)
 	m_seq = 0;
 	m_guestCount = 0;
 	m_proposals.clear();
+	m_undecided.clear();
+	m_versions.clear();
+	m_versionsFolder.clear();
+	m_held = false;
+	m_sent = 0;
+	m_proposedBase = -1;
 	m_arrived.clear();
 	m_arrivedParts.clear();
 	m_arrivedWhole = false;
@@ -1973,7 +2296,12 @@ void registerAideSession(AideSurface& surface, AideSession& session)
 		"here: each part as `{part, what, why}`, and the same is said in `session_chat`. Do it again from what "
 		"the part is now if it still should be done. `editing` is what the others are working on right now, "
 		"each as `{name, what, parts}`: a change of yours to such a part is not taken while they work on it, so "
-		"leave it alone or ask them in the chat. Only the user makes a session public, joins one or leaves it.",
+		"leave it alone or ask them in the chat. The owner may look at what others change before it goes in: "
+		"`waiting_for_owner` says that what was changed here is so far in this copy only, and waits for that. What "
+		"you go on to change waits with it. In the owner's copy, `review` says whether they do, and `waiting` what "
+		"waits, each as `{name, what}`: only your user decides on it, in the Session window. `versions` are the last "
+		"ten versions of the song there, each as `{revision, by, at, what}`, where `what` is what it changed: "
+		"`session_restore` goes back to one. Only the user makes a session public, joins one or leaves it.",
 		AideSubscribe::state(250, [&session] { return QJsonValue(session.describe()); }));
 	QObject::connect(&session, &AideSession::changed, aide, [aide] { aide->sensorChanged("session"); });
 
@@ -2010,6 +2338,17 @@ void registerAideSession(AideSurface& surface, AideSession& session)
 			if (text.trimmed().isEmpty()) { return aideInvalid("`text` is what to say."); }
 			if (!session.say(text, "cogent")) { return aideFailed("This song is in no session: there is nobody to say it to."); }
 			return AideResult();
+		});
+
+	surface.addActuator("session_restore",
+		"Makes the session's song what it was at an earlier version, for everyone in the session. It works in the "
+		"owner's copy only. `versions` in the `session` sensor says which there are. Nothing is lost: the song as it "
+		"is now stays a version too. Do it when your user asks for it.",
+		{{"revision", QJsonObject{{"type", "integer"}, {"minimum", 1}, {"description", "The version's `revision`."}}}},
+		[&session](const QJsonObject& args) {
+			QString why;
+			if (!session.restoreVersion(args.value("revision").toInt(), &why)) { return aideFailed(why); }
+			return AideResult(QJsonObject{{"revision", session.revision()}});
 		});
 
 	surface.addSensor("project_file",

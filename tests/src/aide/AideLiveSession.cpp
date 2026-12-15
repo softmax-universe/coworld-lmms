@@ -39,7 +39,13 @@
 //   {"leave": true}                      the user leaves the session they joined
 //   {"say": "text"}                      the user writes in the session's chat
 //   {"tempo": 140}                       the user sets the tempo
-//   {"track": "Pads"}                    the user adds an instrument track with this name
+//   {"open": "/path/to.mmp"}             the user opens a project
+//   {"track": "Pads"}                    the user adds an instrument track with this name; with "pattern": true, a pattern track
+//   {"undo": true}                       the user undoes
+//   {"remove": 12}                       the user removes the track with this id
+//   {"review": true}                     the owner is asked before others' changes go in, or (false) is not
+//   {"decide": {"name": "Ben", "take": true}}   the owner takes what waits from a guest, or declines it
+//   {"restore": 3}                       the owner goes back to this version of the song
 //   {"session": true}                    print where the session stands
 //
 // With `--window` it is LMMS with its whole window, drawn on no screen, and
@@ -50,8 +56,10 @@
 //   {"point": {"window": "piano_roll", "tool": "Erase"}}    or on a tool of a window's toolbar
 //   {"click": {...}}                     the same, and a click there
 //   {"front": "mixer"}                   the user brings a window to the front
-//   {"session_ui": {"click": "publish"}} the user clicks a button of the Session window: publish, join, fork, leave, refresh
+//   {"session_ui": {"click": "publish"}} the user clicks a button of the Session window: publish, join, fork, leave, refresh, restore, take, decline
 //   {"session_ui": {"choose": "Jam"}}    the user picks the session whose line holds this in the window's list
+//   {"session_ui": {"choose": "1. Ana", "in": "versions"}}    or a line of another list: versions, waiting
+//   {"session_ui": {"review": true}}     the user checks or clears the box to be asked before others' changes go in
 //   {"session_ui": {"write": "text"}}    the user writes in the window's chat with everyone
 //   {"session_ui": {"list": true}}       print the lines of that list
 //   {"view": true}                       print what the `view` sensor says now
@@ -76,6 +84,7 @@
 // that stands in for Softmax's.
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QCursor>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -368,7 +377,7 @@ int main(int argc, char** argv)
 			// The user at the Session window: its list of public sessions and its buttons, as they are on the screen.
 			const QJsonObject asked = command.value("session_ui").toObject();
 			QWidget* view = gui::getGUI()->getAideSessionView();
-			auto* list = view->findChild<QListWidget*>("sessions");
+			auto* list = view->findChild<QListWidget*>(asked.value("in").toString("sessions"));
 			QJsonArray lines;
 			for (int row = 0; row < list->count(); ++row) { lines.append(list->item(row)->text()); }
 			bool ok = true;
@@ -386,6 +395,11 @@ int main(int argc, char** argv)
 					ok = list->item(row)->text().contains(asked.value("choose").toString());
 					if (ok) { list->setCurrentRow(row); }
 				}
+			}
+			else if (asked.contains("review"))
+			{
+				auto* box = view->findChild<QCheckBox*>("review");
+				if (box->isChecked() != asked.value("review").toBool()) { box->click(); }
 			}
 			else if (asked.contains("write"))
 			{
@@ -409,6 +423,7 @@ int main(int argc, char** argv)
 			}
 			if (asked.contains("tab")) { chats->setCurrentIndex(asked.value("tab").toInt()); }
 			say({{"session_ui", QJsonObject{{"ok", ok}, {"list", lines}, {"shown", list->isVisibleTo(view)},
+				{"versions_shown", chats->isTabVisible(2)},
 				{"tabs", tabs}, {"chats", drawn}}}});
 		}
 		else if (command.contains("point")) { say({{"pointed", userPoints(command.value("point").toObject(), false)}}); }
@@ -454,9 +469,44 @@ int main(int argc, char** argv)
 		{
 			// As the song editor's menu does it: a checkpoint of the song, then the track.
 			Engine::getSong()->addJournalCheckPoint();
-			Track* track = Track::create(Track::Type::Instrument, Engine::getSong());
+			Track* track = Track::create(command.value("pattern").toBool() ? Track::Type::Pattern : Track::Type::Instrument, Engine::getSong());
 			track->setName(command.value("track").toString());
 			say({{"track", static_cast<qint64>(track->id())}});
+		}
+		else if (command.contains("open"))
+		{
+			Engine::getSong()->loadProject(command.value("open").toString());
+			say({{"opened", Engine::getSong()->projectFileName()}});
+		}
+		else if (command.contains("remove"))
+		{
+			// As a track's own menu does it: a checkpoint of the song, then the track goes.
+			auto* track = dynamic_cast<Track*>(aide::objectOf(command.value("remove")));
+			if (track)
+			{
+				Engine::getSong()->addJournalCheckPoint();
+				aideRemoveTrack(track);
+			}
+			say({{"removed", track != nullptr}});
+		}
+		else if (command.contains("undo"))
+		{
+			Engine::projectJournal()->undo();
+			say({{"undone", true}});
+		}
+		else if (command.contains("review")) { session->setReview(command.value("review").toBool()); }
+		else if (command.contains("decide"))
+		{
+			const QJsonObject asked = command.value("decide").toObject();
+			for (const auto& each : session->waiting())
+			{
+				if (each.toObject().value("name") == asked.value("name")) { session->decide(each.toObject().value("member").toString(), asked.value("take").toBool()); }
+			}
+		}
+		else if (command.contains("restore"))
+		{
+			QString why;
+			if (!session->restoreVersion(command.value("restore").toInt(), &why)) { say({{"session_failed", why}}); }
 		}
 		else if (command.contains("clip"))
 		{

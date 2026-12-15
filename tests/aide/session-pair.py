@@ -8,7 +8,8 @@ what doc/aide-session.md says: publishing saves a fork and listens, a guest that
 anyone reaches everyone else, a session at rest stays at its revision, the owner's change stands when two change
 the song at once, the chat reaches everyone and a newcomer reads what was said, one who leaves keeps the song
 and hears no more of it, a fork takes the song without joining, and a session made private sends its guests
-away with the song. No copy has a cogent: the relay it is given is not there. Nothing of the user's is read or
+away with the song. The owner goes back to a version from before a guest removed a track, and takes and declines
+what guests changed while they are asked first. No copy has a cogent: the relay it is given is not there. Nothing of the user's is read or
 written. It takes about a minute.
 """
 import shutil
@@ -308,6 +309,136 @@ try:
     lost = [m for m in ben.chat + cy.chat if m.get("only_you") and "a clip of Pads" in m["text"]]
     assert len(lost) == 1 and "Not taken" in lost[0]["text"], (lost, ben.chat, cy.chat)
     step(f"Two guests wrote in the same clip at once: {stood} stood, and the other was told: {lost[0]['text']}")
+
+    # A guest removes a track. The owner goes back to the version from before that, and everyone has it again.
+    versions = ana.session["versions"]
+    assert versions[-1]["revision"] == ana.session["revision"], versions
+    good = versions[-1]["revision"]
+    ben.do(remove=pads)
+    ana.wait(lambda: "Pads" not in ana.tracks(), "for Pads to be gone")
+    ana.has()
+    assert ana.session["versions"][-1]["by"] == "Ben" and "removed Pads" in ana.session["versions"][-1]["what"], ana.session["versions"]
+    ben.do(restore=good)
+    ben.wait(lambda: any("Only the owner" in why for why in ben.failed), "to be told that the versions are the owner's")
+    ana.do(restore=good)
+    for each in copies:
+        each.wait(lambda: each.keys(first) == stood and each.keys(second) == [67], "for Pads and its clips")
+        assert (each.value(volume), each.value(panning)) == (60, -30), (each.value(volume), each.value(panning))
+    assert ana.ids() == ben.ids() == cy.ids()
+    ana.has()
+    assert ana.session["versions"][-1]["what"][0] == f"went back to version {good}", ana.session["versions"]
+    ben.wait(lambda: any(m["kind"] == "session" and f"went back to version {good}" in m["text"] for m in ben.chat), "to be told")
+    step(f"Ben removed a track, and Ana went back to version {good}: everyone has the track again, with the same ids")
+    # And that can be gone back on.
+    ana.do(restore=ana.session["revision"] - 1)
+    for each in copies:
+        each.wait(lambda: "Pads" not in each.tracks(), "for Pads to be gone again")
+    ana.do(restore=good)
+    for each in copies:
+        each.wait(lambda: each.keys(first) == stood, "for Pads again")
+    step("Going back was gone back on, and that too")
+
+    # Which pattern a pattern track is goes by its place among the tracks. One that went and comes back is the same
+    # pattern again, with its own notes, whether the owner goes back or the guest undoes.
+    ana.do(track="Second beat", pattern=True)
+    ana.do(track="Third beat", pattern=True)
+
+    def beats(copy):
+        rows = copy.project()["patterns"]["tracks"]
+        return [[note["key"] for note in clip.get("notes", [])] for clip in rows[0]["clips"]]
+
+    ana.wait(lambda: len(beats(ana)) == 3, "for a clip in each pattern")
+    for place, key in enumerate((50, 51, 52)):
+        ana.do(notes={"clip": ana.project()["patterns"]["tracks"][0]["clips"][place]["id"], "key": key})
+    order = [track["name"] for track in ana.project()["tracks"]]
+
+    def whole(copy):
+        return beats(copy) == [[50], [51], [52]] and [track["name"] for track in copy.project()["tracks"]] == order
+
+    for each in copies:
+        each.wait(lambda: whole(each), "for three patterns")
+    time.sleep(1)
+    ana.has()
+    good = ana.session["revision"]
+    beat = next(track["id"] for track in ben.project()["tracks"] if track["type"] == "pattern")
+    ben.do(remove=beat)
+    for each in copies:
+        each.wait(lambda: beats(each) == [[51], [52]], "for the first pattern to be gone")
+    ana.do(restore=good)
+    for each in copies:
+        each.wait(lambda: whole(each), f"for the patterns of version {good}, {beats(each)}")
+    time.sleep(5)
+    assert all(whole(each) for each in copies), [beats(each) for each in copies]
+    ben.do(remove=beat)
+    for each in copies:
+        each.wait(lambda: beats(each) == [[51], [52]], "for the first pattern to be gone again")
+    ben.do(undo=True)
+    for each in copies:
+        each.wait(lambda: whole(each), f"for the patterns Ben's undo put back, {beats(each)}")
+    time.sleep(5)
+    assert all(whole(each) for each in copies), [beats(each) for each in copies]
+    # LMMS's undo of a removed track makes the song's tracks again, and their controls have new ids: the same in all.
+    assert ana.ids() == ben.ids() == cy.ids()
+    knobs = ana.controls(ana.tracks()["Pads"])
+    volume, panning = knobs["volume"], knobs["panning"]
+    step("A pattern track that was removed came back as the same pattern, by a version and by an undo")
+
+    # The owner is asked first. What a guest changes stays theirs, and they go on working.
+    def waits():
+        ana.has()
+        return {each["name"]: " / ".join(each["what"]) for each in ana.session.get("waiting", [])}
+
+    ana.do(review=True)
+    ben.do(tempo=150)
+    ben.has(tempo=150, waiting_for_owner=True)
+    ana.wait(lambda: waits() == {"Ben": "tempo 133 → 150"}, "for what Ben changed to wait")
+    ana.has(tempo=133)
+    cy.has(tempo=133)
+    ben.do(set={"id": volume, "value": 44})
+    ana.wait(lambda: "Pads: a control" in waits()["Ben"] and "tempo" in waits()["Ben"], "for both of Ben's changes to wait")
+    # What the owner changes meanwhile reaches the guest, whose own changes stay.
+    ana.do(set={"id": panning, "value": 10})
+    for each in (ben, cy):
+        each.wait(lambda: each.value(panning) == 10, "for Ana's change")
+    ben.has(tempo=150, waiting_for_owner=True)
+    rest = ana.session["revision"]
+    time.sleep(5)
+    ana.has(tempo=133, revision=rest)
+    assert ana.value(volume) == 60 and set(waits()) == {"Ben"}
+    step(f"Ana is asked first: {waits()['Ben']!r} waits, and Ben has her change too")
+    ana.do(decide={"name": "Ben", "take": True})
+    for each in copies:
+        each.has(tempo=150)
+        each.wait(lambda: (each.value(volume), each.value(panning)) == (44, 10), "for what Ana took")
+    ben.has("not to wait any more", waiting_for_owner=None)
+    time.sleep(4)
+    assert waits() == {} and ana.session["revision"] == rest + 1, ana.session
+    ben.has(revision=rest + 1)
+    step("Ana took it: everyone has it, as one revision")
+
+    ben.do(tempo=155)
+    cy.do(set={"id": volume, "value": 20})
+    ana.wait(lambda: set(waits()) == {"Ben", "Cy"}, "for both to wait")
+    ana.do(decide={"name": "Cy", "take": False})
+    cy.wait(lambda: cy.value(volume) == 44, "for the volume to be set back")
+    cy.wait(lambda: any(m.get("only_you") and "did not take what you changed" in m["text"] for m in cy.chat), "to be told")
+    kept = next(m["text"] for m in cy.chat if "did not take what you changed" in m["text"]).split("is kept in ")[1]
+    assert os.path.getsize(kept) > 1000, kept
+    ben.has(tempo=155, waiting_for_owner=True)
+    assert set(waits()) == {"Ben"}
+    step("Ana declined what Cy changed: it is set back in Cy's copy, which kept a file with it. Ben's still waits")
+    # The owner changes the same thing herself: hers stands, and nothing is left to decide.
+    ana.do(tempo=133)
+    ana.has(tempo=133)
+    ana.wait(lambda: waits() in ({}, {"Ben": "tempo 150 → 155"}), "for her tempo")
+    ana.do(tempo=134)
+    ben.has("for Ana's tempo in place of the one that waited", tempo=134, waiting_for_owner=None)
+    ana.wait(lambda: waits() == {}, "for nothing to wait")
+    ana.do(review=False)
+    ben.do(tempo=133)
+    ana.has(tempo=133, changed_by="Ben")
+    cy.has(tempo=133)
+    step("Ana's own change took the place of what waited, and without a review Ben's goes in at once")
 
     ben.do(leave=True)
     ben.has(mode="private", tempo=133)
