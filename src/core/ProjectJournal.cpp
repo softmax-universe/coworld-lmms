@@ -26,6 +26,8 @@
 #include <QDomElement>
 
 #include "ProjectJournal.h"
+
+#include <QRandomGenerator>
 #include "Engine.h"
 #include "JournallingObject.h"
 #include "lmms_math.h"
@@ -126,6 +128,7 @@ void ProjectJournal::addJournalCheckPoint( JournallingObject *jo )
 	{
 		if (m_checkPointObserver) { m_checkPointObserver(jo); }
 		++m_editCount;
+		m_lastCheckPointed = jo->id();
 		m_redoCheckPoints.clear();
 
 		DataFile dataFile( DataFile::Type::JournalData );
@@ -151,7 +154,9 @@ jo_id_t ProjectJournal::allocID(JournallingObject* obj)
 jo_id_t ProjectJournal::generateId()
 {
 	jo_id_t id;
-	for (jo_id_t tid = fastRand();
+	// From all the ids there are: two copies of LMMS in a session each make ids, and what one of them makes
+	// should not be an id the other made at the same time.
+	for (jo_id_t tid = static_cast<jo_id_t>(QRandomGenerator::global()->bounded(EO_ID_MSB));
 		m_joIDs.contains(id = tid % EO_ID_MSB | EO_ID_MSB) || m_unregisteredIds.contains(id);
 		tid++) {}
 	m_unregisteredIds.insert(id);

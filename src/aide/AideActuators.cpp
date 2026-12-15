@@ -256,6 +256,26 @@ void aideRemoveTrack(Track* track)
 	removeTrack(track);
 }
 
+// Moves a track of the song to a place among its tracks, as the window does: its row moves with it.
+void aideMoveTrack(Track* track, int index)
+{
+	TrackContainer* container = track->trackContainer();
+	if (gui::getGUI() && gui::getGUI()->songEditor() && gui::getGUI()->songEditor()->m_editor)
+	{
+		gui::TrackContainerView* rows = gui::getGUI()->songEditor()->m_editor;
+		for (gui::TrackView* view : rows->trackViews())
+		{
+			if (view->getTrack() == track)
+			{
+				rows->moveTrackView(view, index);
+				return;
+			}
+		}
+	}
+	const auto& tracks = container->tracks();
+	if (index >= 0 && index < static_cast<int>(tracks.size()) && tracks[index] != track) { container->moveTrack(track, index); }
+}
+
 void registerAideActuators(AideSurface& surface)
 {
 	// Controls: every knob, fader, switch and list in the program.

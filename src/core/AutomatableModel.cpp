@@ -24,6 +24,8 @@
 
 #include "AutomatableModel.h"
 
+#include "DataFile.h"
+
 #include <QRegularExpression>
 
 #include "lmms_math.h"
@@ -113,6 +115,8 @@ void AutomatableModel::saveSettings( QDomDocument& doc, QDomElement& element, co
 		QDomElement me = doc.createElement( mustQuote ? QString("automatablemodel") : name );
 		me.setAttribute( "id", ProjectJournal::idToSave( id() ) );
 		me.setAttribute( "value", m_value );
+		// A song that travels in a session says which model this is in every copy.
+		if (DataFile::s_keepIds) { me.setAttribute("jid", id()); }
 		me.setAttribute( "scale_type", m_scaleType == ScaleType::Logarithmic ? "log" : "linear" );
 		if(mustQuote) {
 			me.setAttribute( "nodename", name );
@@ -126,12 +130,14 @@ void AutomatableModel::saveSettings( QDomDocument& doc, QDomElement& element, co
 			QDomElement me = doc.createElement( "automatablemodel" );
 			me.setAttribute( "nodename", name );
 			me.setAttribute( "value", m_value );
+			if (DataFile::s_keepIds) { me.setAttribute("jid", id()); }
 			element.appendChild( me );
 		}
 		else
 		{
 			// non automation, linear scale (default), can be saved as attribute
 			element.setAttribute( name, m_value );
+			if (DataFile::s_keepIds) { element.setAttribute(name + ".id", id()); }
 		}
 	}
 
@@ -257,7 +263,8 @@ void AutomatableModel::loadSettings( const QDomElement& element, const QString& 
 	if( node.isElement() )
 	{
 		QDomElement nodeElement = node.toElement();
-		changeID( nodeElement.attribute( "id" ).toInt() );
+		if (s_restoreIds && nodeElement.hasAttribute("jid")) { changeID(nodeElement.attribute("jid").toInt()); }
+		else if (nodeElement.hasAttribute("id") || !s_restoreIds) { changeID(nodeElement.attribute("id").toInt()); }
 		setValue( LocaleHelper::toFloat( nodeElement.attribute( "value" ) ) );
 		if( nodeElement.hasAttribute( "scale_type" ) )
 		{
@@ -279,6 +286,7 @@ void AutomatableModel::loadSettings( const QDomElement& element, const QString& 
 		if( element.hasAttribute( name ) )
 			// attribute => read the element's value from the attribute list
 		{
+			if (s_restoreIds && element.hasAttribute(name + ".id")) { changeID(element.attribute(name + ".id").toInt()); }
 			setInitValue( LocaleHelper::toFloat( element.attribute( name ) ) );
 		}
 		else

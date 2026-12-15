@@ -144,7 +144,13 @@ void JournallingObject::changeID( jo_id_t _id )
 	{
 		JournallingObject * jo = Engine::projectJournal()->
 											journallingObject( _id );
-		if( jo != nullptr )
+		if (jo != nullptr && s_restoreIds)
+		{
+			// A song that says its ids is right about them: what holds this one was given it when it was
+			// made, a moment ago, or was never told one, and gets another.
+			jo->changeID(Engine::projectJournal()->generateId());
+		}
+		else if( jo != nullptr )
 		{
 			QString used_by = jo->nodeName();
 			if( used_by == "automatablemodel" &&

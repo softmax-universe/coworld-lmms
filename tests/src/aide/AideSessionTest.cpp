@@ -31,6 +31,11 @@
 #include "AideSessionRelay.h"
 #include "AideSurface.h"
 #include "AideTestCogent.h"
+#include <QDomDocument>
+#include "InstrumentTrack.h"
+#include "Instrument.h"
+#include "MidiClip.h"
+#include "Note.h"
 #include "Engine.h"
 #include "NotePlayHandle.h"
 #include "ProjectJournal.h"
@@ -374,6 +379,19 @@ private slots:
 		QCOMPARE(m_session->revision(), 9);
 		QCOMPARE(Engine::getSong()->projectFileName(), copy);
 		QTRY_COMPARE(m_cogent->newest("session").value("changed_by").toString(), QString("Olu"));
+		// The owner took the proposal but not all of it: what was not taken is set to the session's own, and
+		// the person and the cogent are told what and why.
+		userSetsTempo(90);
+		proposal = owner.next("propose");
+		QCOMPARE(proposal.value("parts").toArray().size(), 1);
+		owner.send({{"type", "accepted"}, {"rev", 9}, {"project", packed(atTempo(song, 99))},
+			{"dropped", QJsonArray{QJsonObject{{"part", proposal.value("parts").toArray().at(0)}, {"what", "Tempo"}, {"why", "Olu changed it first."}}}}});
+		QTRY_COMPARE(tempo(), 99);
+		QTRY_COMPARE(m_cogent->newest("session").value("not_taken").toObject().value("parts").toArray().size(), 1);
+		QCOMPARE(m_session->messages().last().toObject().value("only_you").toBool(), true);
+		QVERIFY(m_session->messages().last().toObject().value("text").toString().contains("Tempo: Olu changed it first."));
+		QTest::qWait(1500);
+		QVERIFY(owner.next("propose", 100).isEmpty());
 		// An edit made right after that is still an edit.
 		userSetsTempo(101);
 		proposal = owner.next("propose");
@@ -382,6 +400,10 @@ private slots:
 		owner.send({{"type", "rejected"}, {"rev", 10}, {"project", packed(atTempo(song, 110))}, {"by", "Olu"}, {"why", "Someone was first."}});
 		QTRY_COMPARE(tempo(), 110);
 		QCOMPARE(m_session->revision(), 10);
+		// The person and the cogent are told, here alone, that their change was set back.
+		QCOMPARE(m_session->messages().size(), 3);
+		QCOMPARE(m_session->messages().last().toObject().value("only_you").toBool(), true);
+		QVERIFY(m_session->messages().last().toObject().value("text").toString().contains("Someone was first."));
 
 		// The chat goes through the owner.
 		QVERIFY(actuate("session_say", {{"text", "Shall I double the hats?"}}).contains("result"));
@@ -389,7 +411,7 @@ private slots:
 		QCOMPARE(said.value("kind").toString(), QString("cogent"));
 		owner.send({{"type", "chat"}, {"message", QJsonObject{{"seq", 2}, {"kind", "cogent"}, {"from", "Ana"}, {"member", "guest1"},
 			{"text", said.value("text")}, {"at", "2026-12-14T10:01:00Z"}}}});
-		QTRY_COMPARE(m_session->messages().size(), 2);
+		QTRY_COMPARE(m_session->messages().size(), 4);
 		QCOMPARE(m_session->messages().last().toObject().value("yours").toBool(), true);
 
 		// Leaving keeps the song, and the owner hears no more.
@@ -483,48 +505,145 @@ private slots:
 		QVERIFY(song.contains("<journallingObject"));
 		QTRY_COMPARE(m_cogent->newest("session").value("members").toArray().size(), 2);
 
-		// The owner is told which parts of the song a change is in.
+		// The owner is told which units of the song a change is in: the tempo is one control.
 		userSetsTempo(101);
 		QJsonObject state = guest.next("state");
 		QCOMPARE(state.value("rev").toInt(), first + 1);
-		QCOMPARE(parts(state), QStringList{"head"});
+		QCOMPARE(parts(state).size(), 1);
+		const QString tempoKey = parts(state).first();
+		QVERIFY2(tempoKey.startsWith("m:"), qPrintable(tempoKey));
+		// A new track is that track, and nothing of the rest of the song.
 		QVERIFY(actuate("add_track", {{"type", "instrument"}, {"name", "Pads"}}).contains("result"));
 		state = guest.next("state");
 		QCOMPARE(state.value("rev").toInt(), first + 2);
-		QVERIFY2(parts(state).contains("order") && !parts(state).contains("head") && !parts(state).contains("*"),
-			qPrintable(parts(state).join(" ")));
-		const QString withPads = unpacked(state.value("project"));
+		auto* pads = dynamic_cast<InstrumentTrack*>(Engine::getSong()->tracks().back());
+		QVERIFY(pads && pads->name() == "Pads");
+		const QString padsKey = QString("t:%1").arg(pads->id());
+		QVERIFY2(parts(state).contains(padsKey) && !parts(state).contains(tempoKey) && !parts(state).contains("order")
+			&& !parts(state).contains("*") && !parts(state).contains("rest"), qPrintable(parts(state).join(" ")));
+		// Every control says which one it is, in every copy.
+		const QString volumeKey = QString("m:%1").arg(pads->volumeModel()->id());
+		QVERIFY(unpacked(state.value("project")).contains(QString("vol.id=\"%1\"").arg(pads->volumeModel()->id())));
 
-		// A guest who changed the mixer from a song two revisions old: nobody touched the mixer since, so it
-		// stands, and so do the tempo and the track that came meanwhile.
-		const int volume = song.indexOf("volume=\"", song.indexOf("<mixerchannel")) + 8;
-		QVERIFY(volume > 8);
-		const QString quieter = song.left(volume) + "0.5" + song.mid(song.indexOf('"', volume));
-		QVERIFY(quieter != song);
+		// A clip with a note in it.
+		QVERIFY(actuate("add_clip", {{"track", static_cast<int>(pads->id())}, {"start", 0}}).contains("result"));
+		QCOMPARE(pads->getClips().size(), size_t(1));
+		const int clipId = pads->getClips().front()->id();
+		const QString clipKey = QString("c:%1").arg(clipId);
+		QVERIFY(actuate("set_notes", {{"clip", clipId}, {"notes", QJsonArray{QJsonObject{{"pos", 0}, {"key", 60}, {"len", 48}}}}}).contains("result"));
+		QString base;
+		for (int tries = 0; tries < 10 && !base.contains("key=\"60\""); ++tries)
+		{
+			state = guest.next("state", 2000);
+			if (!state.isEmpty()) { base = unpacked(state.value("project")); }
+		}
+		QVERIFY(base.contains("key=\"60\""));
+		QVERIFY2(parts(state).contains(clipKey) && !parts(state).contains(padsKey), qPrintable(parts(state).join(" ")));
+		const int from = state.value("rev").toInt();
+		QCOMPARE(m_session->revision(), from);
+		const auto noteKey = [pads] {
+			const auto* clip = dynamic_cast<MidiClip*>(pads->getClips().front());
+			return clip && !clip->notes().empty() ? clip->notes().front()->key() : -1;
+		};
+		// The same song with another note in the clip, and another volume of the track.
+		const auto changed = [&](const QString& xml, int key, int volume) {
+			QDomDocument document;
+			document.setContent(xml);
+			const QDomNodeList notes = document.elementsByTagName("note");
+			for (int index = 0; index < notes.size(); ++index) { notes.at(index).toElement().setAttribute("key", key); }
+			const QDomNodeList tracks = document.elementsByTagName("instrumenttrack");
+			for (int index = 0; index < tracks.size(); ++index)
+			{
+				QDomElement track = tracks.at(index).toElement();
+				if (track.attribute("vol.id").toInt() == static_cast<int>(pads->volumeModel()->id())) { track.setAttribute("vol", volume); }
+			}
+			return document.toString(-1);
+		};
+
+		// The owner turns the track's volume: that one control is the change.
+		pads->volumeModel()->addJournalCheckPoint();
+		pads->volumeModel()->setValue(50);
+		state = guest.next("state");
+		QCOMPARE(state.value("rev").toInt(), from + 1);
+		QCOMPARE(parts(state), QStringList{volumeKey});
+
+		// A guest who, from the song before that, changed the clip's note and the same volume: the note
+		// stands, the volume is the owner's, and the guest is told so. Neither the track nor the clip is made
+		// again for it: the clip is the one it was.
+		const Clip* instrument = pads->getClips().front();
 		const qint64 edits = Engine::projectJournal()->editCount();
-		guest.send({{"type", "propose"}, {"base", first}, {"project", packed(quieter)}, {"parts", QJsonArray{"mixer"}}});
-		QCOMPARE(guest.next("accepted").value("rev").toInt(), first + 3);
+		guest.send({{"type", "propose"}, {"base", from}, {"project", packed(changed(base, 62, 30))},
+			{"parts", QJsonArray{clipKey, volumeKey}}});
+		QJsonObject answer = guest.next("accepted");
+		QCOMPARE(answer.value("rev").toInt(), from + 2);
+		QCOMPARE(answer.value("dropped").toArray().size(), 1);
+		QCOMPARE(answer.value("dropped").toArray().at(0).toObject().value("part").toString(), volumeKey);
+		QVERIFY2(answer.value("dropped").toArray().at(0).toObject().value("why").toString().contains("Ana changed it first"),
+			qPrintable(QJsonDocument(answer.value("dropped").toArray()).toJson()));
+		QVERIFY(unpacked(answer.value("project")).contains("key=\"62\""));
+		QCOMPARE(noteKey(), 62);
+		QCOMPARE(pads->volumeModel()->value(), 50.f);
+		QCOMPARE(pads->getClips().front(), instrument);
+		QCOMPARE(pads->getClips().front()->id(), static_cast<jo_id_t>(clipId));
 		QCOMPARE(tempo(), 101);
-		QVERIFY(trackNames().contains("Pads"));
-		QVERIFY(m_session->projectXml().contains(QRegularExpression(R"lit(<mixerchannel[^>]*\bvolume="0\.5")lit")));
 		// Taking it in is no edit of the owner's, and makes no further revision.
 		QCOMPARE(Engine::projectJournal()->editCount(), edits);
 		QTest::qWait(4000);
-		QCOMPARE(m_cogent->newest("session").value("revision").toInt(), first + 3);
+		QCOMPARE(m_cogent->newest("session").value("revision").toInt(), from + 2);
+		// A proposal of which nothing stands makes no revision.
+		guest.send({{"type", "propose"}, {"base", from}, {"project", packed(changed(base, 62, 20))}, {"parts", QJsonArray{volumeKey}}});
+		answer = guest.next("accepted");
+		QCOMPARE(answer.value("rev").toInt(), from + 2);
+		QCOMPARE(answer.value("dropped").toArray().size(), 1);
+		QCOMPARE(pads->volumeModel()->value(), 50.f);
+		// From the song as it is, the volume stands too.
+		guest.send({{"type", "propose"}, {"base", from + 2}, {"project", packed(changed(unpacked(answer.value("project")), 62, 20))},
+			{"parts", QJsonArray{volumeKey}}});
+		answer = guest.next("accepted");
+		QCOMPARE(answer.value("rev").toInt(), from + 3);
+		QCOMPARE(answer.value("dropped").toArray().size(), 0);
+		QVERIFY(!answer.contains("project"));
+		QCOMPARE(pads->volumeModel()->value(), 20.f);
+		QCOMPARE(pads->getClips().front(), instrument);
 
-		// The tempo from that old song does not: the owner set the tempo since.
-		guest.send({{"type", "propose"}, {"base", first}, {"project", packed(atTempo(song, 64))}, {"parts", QJsonArray{"head"}}});
-		const QJsonObject rejected = guest.next("rejected");
-		QCOMPARE(rejected.value("rev").toInt(), first + 3);
-		QCOMPARE(tempo(), 101);
-		// From the current song it does, and the track is not loaded again: it is the same track.
-		const QJsonArray before = pulled("project").value("tracks").toArray();
-		guest.send({{"type", "propose"}, {"base", first + 3}, {"project", packed(atTempo(unpacked(rejected.value("project")), 64))},
-			{"parts", QJsonArray{"head"}}});
-		QCOMPARE(guest.next("accepted").value("rev").toInt(), first + 4);
-		QTRY_COMPARE(tempo(), 64);
-		QCOMPARE(pulled("project").value("tracks").toArray(), before);
-		Q_UNUSED(withPads);
+		// Someone else who says they are working on the clip: what the first guest changes of it meanwhile
+		// is not taken, and everyone is told who works on what.
+		Peer third;
+		QWebSocket direct;
+		third.hold(&direct);
+		direct.open(QUrl(m_session->address()));
+		QTRY_COMPARE(direct.state(), QAbstractSocket::ConnectedState);
+		third.send({{"type", "join"}, {"name", "Cy"}});
+		QVERIFY(!third.next("welcome").isEmpty());
+		third.send({{"type", "hold"}, {"parts", QJsonArray{clipKey}}});
+		QTRY_COMPARE(m_cogent->newest("session").value("editing").toArray().size(), 1);
+		const QJsonObject working = m_cogent->newest("session").value("editing").toArray().at(0).toObject();
+		QCOMPARE(working.value("name").toString(), QString("Cy"));
+		QVERIFY2(working.value("what").toArray().at(0).toString().contains("Pads"), qPrintable(QJsonDocument(working).toJson()));
+		QVERIFY(m_session->status().contains("Cy is working on"));
+		bool told = false;
+		for (int tries = 0; tries < 20 && !told; ++tries)
+		{
+			told = !guest.next("holds", 500).value("holds").toObject().value("guest2").toArray().isEmpty();
+		}
+		QVERIFY(told);
+		const QString now = m_session->projectXml(true);
+		guest.send({{"type", "propose"}, {"base", from + 3}, {"project", packed(changed(now, 64, 20))}, {"parts", QJsonArray{clipKey}}});
+		answer = guest.next("accepted");
+		QCOMPARE(answer.value("rev").toInt(), from + 3);
+		QVERIFY2(answer.value("dropped").toArray().at(0).toObject().value("why").toString().contains("Cy is working on it"),
+			qPrintable(QJsonDocument(answer.value("dropped").toArray()).toJson()));
+		QCOMPARE(noteKey(), 62);
+		// Once they let go of it, it is taken.
+		third.send({{"type", "hold"}, {"parts", QJsonArray{}}});
+		QTRY_VERIFY(!m_cogent->newest("session").contains("editing"));
+		guest.send({{"type", "propose"}, {"base", from + 3}, {"project", packed(changed(now, 64, 20))}, {"parts", QJsonArray{clipKey}}});
+		answer = guest.next("accepted");
+		QCOMPARE(answer.value("rev").toInt(), from + 4);
+		QCOMPARE(answer.value("dropped").toArray().size(), 0);
+		QCOMPARE(noteKey(), 64);
+		QCOMPARE(pads->getClips().front(), instrument);
+		QVERIFY(trackNames().contains("Pads"));
 
 		// A session that is not listed is still joined by its code.
 		m_session->makePrivate();

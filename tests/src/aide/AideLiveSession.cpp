@@ -101,6 +101,9 @@
 #include "AutomationEditor.h"
 #include "ClipView.h"
 #include "ConfigManager.h"
+#include "MidiClip.h"
+#include "Note.h"
+#include "Clip.h"
 #include "Engine.h"
 #include "GuiApplication.h"
 #include "MainWindow.h"
@@ -441,6 +444,26 @@ int main(int argc, char** argv)
 			Track* track = Track::create(Track::Type::Instrument, Engine::getSong());
 			track->setName(command.value("track").toString());
 			say({{"track", static_cast<qint64>(track->id())}});
+		}
+		else if (command.contains("clip"))
+		{
+			// As a double click in the track's lane does it: a checkpoint of the track, then the clip.
+			auto* track = dynamic_cast<Track*>(aide::objectOf(command.value("clip")));
+			if (!track) { say({{"clip", 0}}); return; }
+			track->addJournalCheckPoint();
+			Clip* clip = track->createClip(TimePos(command.value("at").toInt()));
+			say({{"clip", static_cast<qint64>(clip->id())}});
+		}
+		else if (command.contains("notes"))
+		{
+			// As the piano roll does it: a checkpoint of the clip, then its notes. Here one note, of this key.
+			const QJsonObject asked = command.value("notes").toObject();
+			auto* clip = dynamic_cast<MidiClip*>(aide::objectOf(asked.value("clip")));
+			if (!clip) { say({{"notes", false}}); return; }
+			clip->addJournalCheckPoint();
+			clip->clearNotes();
+			clip->addNote(Note(TimePos(48), TimePos(0), asked.value("key").toInt()), false);
+			say({{"notes", true}});
 		}
 		else if (command.contains("session")) { saySession(); }
 		else if (command.contains("set")) { say({{"set", userSets(command.value("set").toObject())}}); }

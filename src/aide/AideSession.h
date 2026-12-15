@@ -54,12 +54,13 @@ class AideSurface;
  *  and cogent. Everyone has the whole song, and the owner's copy is the
  *  one that counts.
  *
- *  The song travels whole. The owner's copy has a revision number. A copy
- *  that changed the song proposes its whole project, naming the revision
- *  it started from. The owner takes a proposal made from the current
- *  revision, loads it and sends it to the others, and refuses one made
- *  from an older revision by sending the current song back. The owner's own
- *  changes are never proposals, so in a conflict the owner's stand.
+ *  The song travels whole, and is taken in unit by unit: a control's value, a
+ *  clip, a track's own settings. The owner's copy has a revision number. A
+ *  copy that changed the song proposes its project, naming the revision it
+ *  started from and the units it changed. The owner takes each unit that
+ *  nobody else changed since and nobody else is working on, tells the
+ *  proposer which it did not take, and sends the song to the others. The
+ *  owner's own changes are never proposals, so in a conflict they stand.
  *
  *  The session also has a chat that every person and every cogent in it
  *  reads and writes.
@@ -154,6 +155,11 @@ signals:
 	void listed();
 
 private:
+	struct Change
+	{
+		QSet<QString> parts; //!< The units of the song a revision changed. `*` is all of it.
+		QString by;
+	};
 	struct Proposal
 	{
 		QString from; //!< The guest's link.
@@ -166,9 +172,17 @@ private:
 	bool idle() const;
 	bool readLocal(QString& content);
 	bool replaceSong(const QString& content);
-	bool applyParts(const QString& content, const QSet<QString>& parts);
+	bool bring(const QString& mine, const QString& target, const QSet<QString>& keys);
+	bool takeIn(const QString& mine, const QString& content, const QSet<QString>& keys, QSet<QString>* unmerged = nullptr);
 	void rebase();
-	void newRevision(const QString& content, const QString& by);
+	void newRevision(const QString& content, QSet<QString> parts, const QString& by);
+	void watchHolds();
+	void hold(const QString& member, const QSet<QString>& keys);
+	QString nameOf(const QString& member) const;
+	QJsonArray editing() const;
+	QString working() const;
+	void note(const QString& text);
+	void notTaken(const QJsonArray& dropped, int revision);
 	void take(const Proposal& proposal);
 
 	void accepted(QWebSocket* socket);
@@ -206,8 +220,10 @@ private:
 	//! What an address must carry to be let in.
 	QString m_key;
 	QList<Proposal> m_proposals;
-	//! The parts of the song each of the last revisions changed. `*` is all of it.
-	QHash<int, QSet<QString>> m_changes;
+	//! What each of the last revisions changed.
+	QHash<int, Change> m_changes;
+	//! Who is working on which unit, by the unit: the member who said so first.
+	QHash<QString, QString> m_holders;
 	int m_guestCount = 0;
 
 	// The guest's side.
@@ -231,10 +247,19 @@ private:
 	bool m_arrivedWhole = false;
 	//! What this copy proposed and has no answer to yet, and whether a song was taken in since.
 	QString m_proposed;
+	QSet<QString> m_proposedParts;
 	bool m_waiting = false;
-	bool m_tookSince = false;
 	//! Parts changed here that the session's song does not have yet, though `m_synced` does.
 	QSet<QString> m_ahead;
+
+	// What is being worked on. Here: what a checkpoint said was touched, what has changed and is not sent,
+	// and what the session was last told of the two. In the session: each member's units, by the member.
+	QSet<QString> m_touched, m_pending, m_holding;
+	QElapsedTimer m_sinceTouch;
+	int m_holdEdits = -1;
+	QJsonObject m_editing;
+	//! What the owner last did not take of this copy's changes, as `{revision, parts}`.
+	QJsonObject m_notTaken;
 
 	// Telling a change of the song. Everything is compared without the windows' places, which are each copy's own.
 	QString m_synced;   //!< The song as the session has it.

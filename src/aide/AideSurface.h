@@ -133,6 +133,8 @@ void registerAideView(AideSurface& surface);
 void registerAideActuators(AideSurface& surface);
 //! Removes a track as the user does from its menu: its row in the editor goes with it. In AideActuators.cpp.
 void aideRemoveTrack(Track* track);
+//! Moves a track of the song to this place among its tracks, with its row in the window. In AideActuators.cpp.
+void aideMoveTrack(Track* track, int index);
 //! Registers what the cogent does over time, for the user to hear: a control
 //! moved from one value to another, notes held. In AideMotion.cpp, called by
 //! `registerAideActuators`.

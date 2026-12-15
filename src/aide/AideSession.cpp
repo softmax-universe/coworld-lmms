@@ -41,10 +41,13 @@
 #include <QWebSocketServer>
 
 #include "AideSurface.h"
+#include "AudioEngine.h"
+#include "AutomatableModel.h"
 #include "AutomationClip.h"
 #include "Clip.h"
 #include "DataFile.h"
 #include "GuiApplication.h"
+#include "LocaleHelper.h"
 #include "Mixer.h"
 #include "MixerView.h"
 #include "PatternStore.h"
@@ -134,22 +137,47 @@ QString withPlacesOf(const QString& content, const QString& local)
 	return out + content.mid(from);
 }
 
-// ---- The parts of a song ----
+// ---- The units of a song ----
 //
-// A song is told in parts, so that a change to one part is taken in without loading the rest again, and two
-// people who change different parts both keep their change: `head` (tempo, time signature, master volume and
-// pitch), `mixer`, `track:ID` for each track of the song, `order` (which tracks there are, and in which order)
-// and `rest` (everything else). `*` stands for all of it.
+// A song is told in units, so that a change to one is taken in without loading the rest again, and two people
+// who change different units both keep their change:
+//
+//   m:ID     the value of one control (a knob, a fader, a switch), wherever it is
+//   c:ID     one clip of a track of the song, with its notes
+//   t:ID     one track of the song without its clips and its controls' values: its name, its instrument,
+//            its effects. That the track is there at all is part of this too.
+//   head     what the song's head holds besides its controls
+//   mixer    the mixer's channels and effects, without their controls' values
+//   order    the order of the tracks that stay
+//   rest     everything else
+//   *        all of it
+//
+// A song that travels carries the id of every track, clip and control, so a unit is the same one in every copy.
 
-struct Parts
+struct Site
+{
+	QDomElement element;
+	QString attribute;
+};
+
+struct Shape
 {
 	bool ok = false;
-	QDomDocument document;
-	QDomElement head, mixer;
+	QDomElement head, mixer, container;
 	QStringList order;
-	QHash<QString, QDomElement> tracks;
+	QHash<QString, QDomElement> tracks, clips;
+	QHash<QString, QString> clipTrack;
+	QList<QDomElement> rest;
+};
+
+struct Units : Shape
+{
+	QDomDocument document;
+	QHash<QString, Site> models;
 	QHash<QString, QString> text;
 };
+
+bool isProject(const QString& xml);
 
 QString textOf(const QDomNode& node)
 {
@@ -159,76 +187,347 @@ QString textOf(const QDomNode& node)
 	return text;
 }
 
-Parts partsOf(const QString& xml)
+// The id an element of a travelling song carries, or nothing.
+QString idOf(const QDomElement& element)
 {
-	Parts parts;
-	if (!parts.document.setContent(xml)) { return parts; }
-	const QDomElement root = parts.document.documentElement();
-	if (root.tagName() != "lmms-project") { return parts; }
-	QString rest;
+	for (QDomElement child = element.firstChildElement("journallingObject"); !child.isNull();
+		child = child.nextSiblingElement("journallingObject"))
+	{
+		if (child.hasAttribute("id")) { return child.attribute("id"); }
+	}
+	return {};
+}
+
+bool isClip(const QDomElement& child) { return child.tagName() != "journallingObject" && !idOf(child).isEmpty(); }
+
+QList<QDomElement> clipsOf(const QDomElement& track)
+{
+	QList<QDomElement> clips;
+	for (QDomElement child = track.firstChildElement(); !child.isNull(); child = child.nextSiblingElement())
+	{
+		if (isClip(child)) { clips.append(child); }
+	}
+	return clips;
+}
+
+// Every control under `element`: its id, the element its value is in, and the attribute that is the value.
+// AutomatableModel::saveSettings writes them so.
+void eachModel(const QDomElement& element, const std::function<void(const QString&, QDomElement, const QString&)>& visit)
+{
+	QStringList marks;
+	const QDomNamedNodeMap attributes = element.attributes();
+	for (int index = 0; index < attributes.count(); ++index)
+	{
+		const QString name = attributes.item(index).nodeName();
+		if (name.endsWith(".id")) { marks.append(name); }
+	}
+	for (const QString& mark : marks) { visit(element.attribute(mark), element, mark.chopped(3)); }
+	if (element.hasAttribute("jid")) { visit(element.attribute("jid"), element, "value"); }
+	for (QDomElement child = element.firstChildElement(); !child.isNull(); child = child.nextSiblingElement())
+	{
+		eachModel(child, visit);
+	}
+}
+
+Shape shapeOf(const QDomDocument& document)
+{
+	Shape shape;
+	const QDomElement root = document.documentElement();
+	if (root.tagName() != "lmms-project") { return shape; }
 	for (QDomElement top = root.firstChildElement(); !top.isNull(); top = top.nextSiblingElement())
 	{
 		if (top.tagName() == "head")
 		{
-			parts.head = top;
-			parts.text.insert("head", textOf(top));
+			shape.head = top;
 			continue;
 		}
 		if (top.tagName() != "song")
 		{
-			rest += textOf(top);
+			shape.rest.append(top);
 			continue;
 		}
 		for (QDomElement each = top.firstChildElement(); !each.isNull(); each = each.nextSiblingElement())
 		{
-			if (each.tagName() == "mixer")
-			{
-				parts.mixer = each;
-				parts.text.insert("mixer", textOf(each));
-			}
+			if (each.tagName() == "mixer") { shape.mixer = each; }
 			else if (each.tagName() == "trackcontainer" && each.attribute("type") == "song")
 			{
+				shape.container = each;
 				for (QDomElement track = each.firstChildElement(); !track.isNull(); track = track.nextSiblingElement())
 				{
 					if (track.tagName() != "track")
 					{
-						if (!track.attribute("metadata").toInt()) { rest += textOf(track); }
+						if (!track.attribute("metadata").toInt()) { shape.rest.append(track); }
 						continue;
 					}
-					// A track is known by its id, which a song that travels carries.
-					const QString id = track.firstChildElement("journallingObject").attribute("id");
-					if (id.isEmpty() || parts.tracks.contains(id)) { return parts; }
-					parts.order.append(id);
-					parts.tracks.insert(id, track);
-					parts.text.insert("track:" + id, textOf(track));
+					const QString id = idOf(track);
+					if (id.isEmpty() || shape.tracks.contains(id)) { return shape; }
+					shape.order.append(id);
+					shape.tracks.insert(id, track);
+					for (const QDomElement& clip : clipsOf(track))
+					{
+						const QString clipId = idOf(clip);
+						if (shape.clips.contains(clipId)) { return shape; }
+						shape.clips.insert(clipId, clip);
+						shape.clipTrack.insert(clipId, id);
+					}
 				}
 			}
-			else if (!each.attribute("metadata").toInt()) { rest += textOf(each); }
+			else if (!each.attribute("metadata").toInt()) { shape.rest.append(each); }
 		}
 	}
-	parts.text.insert("rest", rest);
-	parts.text.insert("order", parts.order.join(","));
-	parts.ok = !parts.head.isNull();
-	return parts;
+	shape.ok = !shape.head.isNull() && !shape.container.isNull();
+	return shape;
 }
 
-// The parts in which two readings of the song differ. Both are this copy's own readings.
-QSet<QString> changedParts(const QString& before, const QString& after)
+Units unitsOf(const QString& xml)
 {
-	if (before == after) { return {}; }
-	const Parts was = partsOf(before);
-	const Parts is = partsOf(after);
+	Units units;
+	if (!units.document.setContent(xml)) { return units; }
+	static_cast<Shape&>(units) = shapeOf(units.document);
+	if (!units.ok) { return units; }
+	const QDomElement root = units.document.documentElement();
+	// An id that two controls carry tells neither: such controls stay part of what they are in.
+	QHash<QString, int> met;
+	eachModel(root, [&met](const QString& id, QDomElement, const QString&) { ++met[id]; });
+	eachModel(root, [&met, &units](const QString& id, QDomElement element, const QString& attribute) {
+		if (id.isEmpty() || met.value(id) != 1) { return; }
+		units.models.insert(id, {element, attribute});
+		units.text.insert("m:" + id, element.attribute(attribute));
+	});
+	// Everything else is compared without the controls' values.
+	const QDomDocument bare = units.document.cloneNode(true).toDocument();
+	eachModel(bare.documentElement(), [&met](const QString& id, QDomElement element, const QString& attribute) {
+		if (!id.isEmpty() && met.value(id) == 1) { element.removeAttribute(attribute); }
+	});
+	const Shape plain = shapeOf(bare);
+	if (!plain.ok) { units.ok = false; return units; }
+	units.text.insert("head", textOf(plain.head));
+	if (!plain.mixer.isNull()) { units.text.insert("mixer", textOf(plain.mixer)); }
+	for (auto clip = plain.clips.constBegin(); clip != plain.clips.constEnd(); ++clip)
+	{
+		units.text.insert("c:" + clip.key(), textOf(clip.value()));
+	}
+	for (auto track = plain.tracks.constBegin(); track != plain.tracks.constEnd(); ++track)
+	{
+		QDomElement own = track.value();
+		for (const QDomElement& clip : clipsOf(own)) { own.removeChild(clip); }
+		units.text.insert("t:" + track.key(), textOf(own));
+	}
+	QString rest;
+	for (const QDomElement& each : plain.rest) { rest += textOf(each); }
+	units.text.insert("rest", rest);
+	return units;
+}
+
+// The units in which two readings of the song differ.
+QSet<QString> changedKeys(const Units& was, const Units& is)
+{
 	if (!was.ok || !is.ok) { return {"*"}; }
 	QSet<QString> changed;
-	for (auto part = is.text.constBegin(); part != is.text.constEnd(); ++part)
+	for (auto unit = is.text.constBegin(); unit != is.text.constEnd(); ++unit)
 	{
-		if (was.text.value(part.key()) != part.value()) { changed.insert(part.key()); }
+		const auto had = was.text.constFind(unit.key());
+		if (had == was.text.constEnd() || *had != unit.value()) { changed.insert(unit.key()); }
 	}
-	for (auto part = was.text.constBegin(); part != was.text.constEnd(); ++part)
+	for (auto unit = was.text.constBegin(); unit != was.text.constEnd(); ++unit)
 	{
-		if (!is.text.contains(part.key())) { changed.insert(part.key()); }
+		if (!is.text.contains(unit.key())) { changed.insert(unit.key()); }
 	}
+	// The order of the tracks both have. A track that came or went is that track's own change.
+	QStringList before, after;
+	for (const QString& id : was.order) { if (is.tracks.contains(id)) { before.append(id); } }
+	for (const QString& id : is.order) { if (was.tracks.contains(id)) { after.append(id); } }
+	if (before != after) { changed.insert("order"); }
 	return changed;
+}
+
+QSet<QString> changedKeys(const QString& before, const QString& after)
+{
+	if (before == after) { return {}; }
+	return changedKeys(unitsOf(before), unitsOf(after));
+}
+
+QSet<QString> allKeys(const Units& units)
+{
+	const auto keys = units.text.keys();
+	QSet<QString> all(keys.constBegin(), keys.constEnd());
+	all.insert("order");
+	return all;
+}
+
+void setValues(const QDomElement& within, const QHash<QString, QString>& values)
+{
+	eachModel(within, [&values](const QString& id, QDomElement element, const QString& attribute) {
+		const auto value = values.constFind(id);
+		if (value != values.constEnd()) { element.setAttribute(attribute, *value); }
+	});
+}
+
+struct Merged
+{
+	bool ok = false;
+	QString xml;
+	//! The units asked for that have nowhere to go: what they are part of is not in the song any more.
+	QSet<QString> unmerged;
+};
+
+/*! The song `mine` with the units `keys` as `theirs` has them, and everything else as it is in `mine`.
+ *  Nothing is loaded: this is the song that is then wanted. */
+Merged merged(const QString& mine, const QString& theirs, const QSet<QString>& keys)
+{
+	Merged result;
+	if (keys.contains("*"))
+	{
+		result.ok = isProject(theirs);
+		result.xml = theirs;
+		return result;
+	}
+	Units base = unitsOf(mine);
+	const Units from = unitsOf(theirs);
+	if (!base.ok || !from.ok) { return result; }
+	if (keys.contains("rest"))
+	{
+		// The rest of a song is in many places. The other way round, then: their song, with every unit
+		// that was not asked for as it is here.
+		QSet<QString> keep = allKeys(base) + allKeys(from) - keys;
+		result = merged(theirs, mine, keep);
+		result.unmerged.clear();
+		return result;
+	}
+
+	QHash<QString, QString> mineValues;
+	for (auto model = base.models.constBegin(); model != base.models.constEnd(); ++model)
+	{
+		mineValues.insert(model.key(), base.text.value("m:" + model.key()));
+	}
+	QSet<QString> done;
+	const auto brought = [&base](const QDomElement& element) { return base.document.importNode(element, true).toElement(); };
+
+	for (const QString& key : keys)
+	{
+		if (!key.startsWith("t:")) { continue; }
+		const QString id = key.mid(2);
+		const bool there = from.tracks.contains(id), here = base.tracks.contains(id);
+		if (there && !here)
+		{
+			// A new track comes with all it has.
+			QDomElement fresh = brought(from.tracks.value(id));
+			const QDomElement last = base.container.lastChildElement("track");
+			if (last.isNull()) { base.container.insertBefore(fresh, base.container.firstChild()); }
+			else { base.container.insertAfter(fresh, last); }
+			base.tracks.insert(id, fresh);
+			for (const QDomElement& clip : clipsOf(fresh))
+			{
+				base.clips.insert(idOf(clip), clip);
+				base.clipTrack.insert(idOf(clip), id);
+				done.insert("c:" + idOf(clip));
+			}
+			eachModel(fresh, [&done](const QString& model, QDomElement, const QString&) { done.insert("m:" + model); });
+		}
+		else if (here && !there)
+		{
+			for (const QDomElement& clip : clipsOf(base.tracks.value(id)))
+			{
+				base.clips.remove(idOf(clip));
+				base.clipTrack.remove(idOf(clip));
+			}
+			base.container.removeChild(base.tracks.take(id));
+		}
+		else if (here && there)
+		{
+			// The track as they have it, with the clips and the controls' values it has here.
+			QDomElement old = base.tracks.value(id);
+			QDomElement fresh = brought(from.tracks.value(id));
+			for (const QDomElement& clip : clipsOf(fresh)) { fresh.removeChild(clip); }
+			setValues(fresh, mineValues);
+			for (const QDomElement& clip : clipsOf(old)) { fresh.appendChild(clip); }
+			base.container.replaceChild(fresh, old);
+			base.tracks.insert(id, fresh);
+		}
+	}
+
+	for (const QString& key : keys)
+	{
+		if (!key.startsWith("c:") || done.contains(key)) { continue; }
+		const QString id = key.mid(2);
+		if (!from.clips.contains(id))
+		{
+			if (base.clips.contains(id))
+			{
+				QDomElement old = base.clips.take(id);
+				old.parentNode().removeChild(old);
+				base.clipTrack.remove(id);
+			}
+			continue;
+		}
+		const QString track = from.clipTrack.value(id);
+		if (!base.tracks.contains(track))
+		{
+			result.unmerged.insert(key);
+			continue;
+		}
+		if (base.clips.contains(id))
+		{
+			QDomElement old = base.clips.value(id);
+			old.parentNode().removeChild(old);
+		}
+		QDomElement fresh = brought(from.clips.value(id));
+		base.tracks.value(track).appendChild(fresh);
+		base.clips.insert(id, fresh);
+		base.clipTrack.insert(id, track);
+	}
+
+	const auto own = [&](const QString& key, const QDomElement& old, const QDomElement& theirs) {
+		if (!keys.contains(key) || old.isNull() || theirs.isNull()) { return; }
+		QDomElement fresh = brought(theirs);
+		setValues(fresh, mineValues);
+		old.parentNode().replaceChild(fresh, old);
+	};
+	own("head", base.head, from.head);
+	own("mixer", base.mixer, from.mixer);
+
+	QHash<QString, Site> sites;
+	eachModel(base.document.documentElement(), [&sites](const QString& id, QDomElement element, const QString& attribute) {
+		sites.insert(id, {element, attribute});
+	});
+	for (const QString& key : keys)
+	{
+		if (!key.startsWith("m:") || done.contains(key)) { continue; }
+		const QString id = key.mid(2);
+		// A control they do not have went with what it was part of, which is that unit's change.
+		if (!from.models.contains(id)) { continue; }
+		const auto site = sites.constFind(id);
+		if (site == sites.constEnd()) { result.unmerged.insert(key); }
+		else { QDomElement(site->element).setAttribute(site->attribute, from.text.value(key)); }
+	}
+
+	if (keys.contains("order"))
+	{
+		QHash<QString, QDomElement> rows;
+		QStringList now;
+		QList<QDomElement> others;
+		for (QDomElement child = base.container.firstChildElement(); !child.isNull(); child = child.nextSiblingElement())
+		{
+			if (child.tagName() != "track")
+			{
+				others.append(child);
+				continue;
+			}
+			now.append(idOf(child));
+			rows.insert(now.last(), child);
+		}
+		QStringList wanted;
+		for (const QString& id : from.order) { if (rows.contains(id)) { wanted.append(id); } }
+		for (const QString& id : now) { if (!wanted.contains(id)) { wanted.append(id); } }
+		if (wanted != now)
+		{
+			for (const QString& id : wanted) { base.container.appendChild(rows.value(id)); }
+			for (const QDomElement& other : others) { base.container.appendChild(other); }
+		}
+	}
+	result.ok = true;
+	result.xml = base.document.toString(-1);
+	return result;
 }
 
 QJsonArray partList(const QSet<QString>& parts)
@@ -243,6 +542,97 @@ QSet<QString> partsIn(const QJsonValue& list)
 	QSet<QString> parts;
 	for (const auto& each : list.toArray()) { parts.insert(each.toString()); }
 	return parts;
+}
+
+// ---- A unit in words, and the units an object is ----
+
+Track* trackOf(QObject* object)
+{
+	for (; object; object = object->parent())
+	{
+		if (auto* track = dynamic_cast<Track*>(object)) { return track; }
+	}
+	return nullptr;
+}
+
+QString whatIs(const QString& key)
+{
+	if (key == "head") { return AideSession::tr("the song's settings"); }
+	if (key == "mixer") { return AideSession::tr("the mixer's channels"); }
+	if (key == "order") { return AideSession::tr("the order of the tracks"); }
+	if (key == "rest") { return AideSession::tr("the rest of the song"); }
+	if (key == "*") { return AideSession::tr("the whole song"); }
+	JournallingObject* object = Engine::projectJournal()->journallingObject(static_cast<jo_id_t>(key.mid(2).toInt()));
+	if (auto* track = dynamic_cast<Track*>(object)) { return AideSession::tr("the track %1").arg(track->name()); }
+	if (auto* clip = dynamic_cast<Clip*>(object))
+	{
+		return AideSession::tr("a clip of %1").arg(clip->getTrack() ? clip->getTrack()->name() : QString());
+	}
+	if (auto* model = dynamic_cast<AutomatableModel*>(object))
+	{
+		const Track* track = trackOf(model);
+		return track ? AideSession::tr("%1 of %2").arg(model->displayName(), track->name()) : model->displayName();
+	}
+	return key.startsWith("t:") ? AideSession::tr("a track") : key.startsWith("c:") ? AideSession::tr("a clip")
+		: AideSession::tr("a control");
+}
+
+// A few of them in words: what a track that is named covers is not named again.
+QStringList whatAre(const QSet<QString>& keys)
+{
+	QStringList sorted(keys.constBegin(), keys.constEnd());
+	std::sort(sorted.begin(), sorted.end(), [](const QString& one, const QString& other) {
+		const auto rank = [](const QString& key) { return key.startsWith("t:") ? 0 : key.startsWith("c:") ? 1 : key.startsWith("m:") ? 3 : 2; };
+		return rank(one) != rank(other) ? rank(one) < rank(other) : one < other;
+	});
+	QStringList what;
+	int more = 0;
+	for (const QString& key : sorted)
+	{
+		if (key.startsWith("c:") || key.startsWith("m:"))
+		{
+			auto* object = dynamic_cast<QObject*>(Engine::projectJournal()->journallingObject(static_cast<jo_id_t>(key.mid(2).toInt())));
+			const Track* track = trackOf(object);
+			if (track && keys.contains("t:" + QString::number(track->id()))) { continue; }
+		}
+		if (what.size() < 4) { what.append(whatIs(key)); }
+		else { ++more; }
+	}
+	if (more) { what.append(AideSession::tr("%n more", nullptr, more)); }
+	return what;
+}
+
+// The units a checkpoint of `object` says are being worked on.
+QSet<QString> keysOf(JournallingObject* object)
+{
+	if (!object) { return {}; }
+	if (dynamic_cast<AutomatableModel*>(object)) { return {"m:" + QString::number(object->id())}; }
+	auto* held = dynamic_cast<QObject*>(object);
+	for (; held; held = held->parent())
+	{
+		if (auto* clip = dynamic_cast<Clip*>(held)) { return {"c:" + QString::number(clip->id())}; }
+		if (auto* track = dynamic_cast<Track*>(held))
+		{
+			// A clip that is moved, cut or removed is checkpointed as its track.
+			QSet<QString> keys{"t:" + QString::number(track->id())};
+			for (const Clip* clip : track->getClips()) { keys.insert("c:" + QString::number(clip->id())); }
+			return keys;
+		}
+	}
+	return {};
+}
+
+// While the song plays, automation moves controls. That is no change of anyone's.
+void dropAutomated(QSet<QString>& keys)
+{
+	for (auto key = keys.begin(); key != keys.end();)
+	{
+		auto* model = key->startsWith("m:")
+			? dynamic_cast<AutomatableModel*>(Engine::projectJournal()->journallingObject(static_cast<jo_id_t>(key->mid(2).toInt())))
+			: nullptr;
+		if (model && model->isAutomated()) { key = keys.erase(key); }
+		else { ++key; }
+	}
 }
 
 // ---- Ids that last ----
@@ -280,12 +670,24 @@ QHash<QString, jo_id_t> idsByPlace()
 	return ids;
 }
 
-void giveIdsBack(const QHash<QString, jo_id_t>& ids)
+// The ids a travelling song or a part of it says: what carries one of them has the id it is to have.
+QSet<jo_id_t> idsIn(const QString& xml)
+{
+	static const QRegularExpression said(R"lit((?:\.id|\bjid|\bid)="(\d+)")lit");
+	QSet<jo_id_t> ids;
+	auto each = said.globalMatch(xml);
+	while (each.hasNext()) { ids.insert(static_cast<jo_id_t>(each.next().captured(1).toInt())); }
+	return ids;
+}
+
+// What is at a place it was at before, and was told no id, gets the id it had there.
+void giveIdsBack(const QHash<QString, jo_id_t>& ids, const QSet<jo_id_t>& told)
 {
 	ProjectJournal* journal = Engine::projectJournal();
-	eachObject([&ids, journal](const QString& place, JournallingObject* object) {
+	eachObject([&ids, &told, journal](const QString& place, JournallingObject* object) {
 		const auto had = ids.constFind(place);
-		if (had != ids.constEnd() && *had != object->id() && !journal->journallingObject(*had)) { object->takeId(*had); }
+		if (had != ids.constEnd() && *had != object->id() && !told.contains(object->id()) && !told.contains(*had)
+			&& !journal->journallingObject(*had)) { object->takeId(*had); }
 	});
 }
 
@@ -387,14 +789,27 @@ QString AideSession::status() const
 	case Mode::Public:
 		return (m_code.isEmpty() ? tr("Public as \"%1\" at %2.").arg(m_title, m_address)
 				: tr("Public as \"%1\". Code %2, or %3.").arg(m_title, m_code, m_address))
-			+ " " + tr("%n in the session.", nullptr, m_members.size()) + " " + tr("Revision %1.").arg(m_revision);
+			+ " " + tr("%n in the session.", nullptr, m_members.size()) + " " + tr("Revision %1.").arg(m_revision) + working();
 	case Mode::Joining:
 		return tr("Joining %1...").arg(m_address);
 	case Mode::Joined:
 		return tr("In %1's session \"%2\". %n in the session.", nullptr, m_members.size()).arg(m_owner, m_title)
-			+ " " + tr("Revision %1.").arg(m_revision);
+			+ " " + tr("Revision %1.").arg(m_revision) + working();
 	}
 	return {};
+}
+
+// Who else is working on what, in words.
+QString AideSession::working() const
+{
+	QString text;
+	for (const auto& each : editing())
+	{
+		QStringList what;
+		for (const auto& one : each.toObject().value("what").toArray()) { what.append(one.toString()); }
+		text += " " + tr("%1 is working on %2.").arg(each.toObject().value("name").toString(), what.join(", "));
+	}
+	return text;
 }
 
 QJsonObject AideSession::describe() const
@@ -409,6 +824,9 @@ QJsonObject AideSession::describe() const
 	described.insert("revision", m_revision);
 	if (!m_changedBy.isEmpty()) { described.insert("changed_by", m_changedBy); }
 	described.insert("members", m_members);
+	const QJsonArray others = editing();
+	if (!others.isEmpty()) { described.insert("editing", others); }
+	if (!m_notTaken.isEmpty()) { described.insert("not_taken", m_notTaken); }
 	return described;
 }
 
@@ -455,7 +873,7 @@ bool AideSession::loadProjectXml(const QString& xml, const QString& fileName)
 	JournallingObject::s_restoreIds = true;
 	song->loadUnsavedProject(path, name);
 	JournallingObject::s_restoreIds = false;
-	giveIdsBack(ids);
+	giveIdsBack(ids, idsIn(xml));
 	if (playing)
 	{
 		song->playSong();
@@ -504,54 +922,48 @@ void AideSession::rebase()
 	m_edits = Engine::projectJournal()->editCount();
 }
 
-/*! Takes these parts of `content` into the song here, and leaves the rest of the song as it is: nothing is
- *  loaded again, so what is open stays open, the undo history stays, and what was changed here in other
- *  parts stays. False, with nothing changed, when it cannot be done part by part: the song is then loaded
- *  whole. A part is restored as an undo restores it. */
-bool AideSession::applyParts(const QString& content, const QSet<QString>& parts)
+/*! Makes the song here the song `target`, which differs from the song here (`mine`) in the units `keys`, by
+ *  changing those units alone: nothing is loaded again, so what is open stays open, the undo history stays,
+ *  and a track whose clip or control changed keeps its instrument as it sounds. False, with nothing changed,
+ *  when it cannot be done so: `target` is then loaded whole. */
+bool AideSession::bring(const QString& mine, const QString& target, const QSet<QString>& keys)
 {
-	if (parts.contains("*") || parts.contains("rest")) { return false; }
-	const Parts given = partsOf(content);
-	if (!given.ok) { return false; }
+	if (keys.contains("*") || keys.contains("rest")) { return false; }
+	const Units was = unitsOf(mine);
+	const Units wanted = unitsOf(target);
+	const QSet<QString> todo = changedKeys(was, wanted) & keys;
+	if (todo.contains("*")) { return false; }
+	if (todo.isEmpty()) { return true; }
 	Song* song = Engine::getSong();
 	ProjectJournal* journal = Engine::projectJournal();
-	const auto here = [journal, song](const QString& id) {
-		auto* track = dynamic_cast<Track*>(journal->journallingObject(static_cast<jo_id_t>(id.toInt())));
+	const auto object = [journal](const QString& id) { return journal->journallingObject(static_cast<jo_id_t>(id.toInt())); };
+	const auto here = [&object, song](const QString& id) {
+		auto* track = dynamic_cast<Track*>(object(id));
 		return track && track->trackContainer() == song ? track : nullptr;
 	};
-	// A track that holds the patterns' own tracks is restored with the whole song.
-	const auto plain = [](const QDomElement& track) { return track.elementsByTagName("trackcontainer").isEmpty(); };
+	// A track of patterns holds the patterns' own tracks, and its place says which pattern it is: such a
+	// track is restored with the whole song.
+	const QString pattern = QString::number(static_cast<int>(Track::Type::Pattern));
+	const auto plain = [&pattern](const QDomElement& track) {
+		return track.attribute("type") != pattern && track.elementsByTagName("trackcontainer").isEmpty();
+	};
 
-	// First what is to be done, and whether all of it can be: nothing is changed before that is known.
-	QList<Track*> removed;
-	QStringList added;
-	if (parts.contains("order"))
+	// First whether all of it can be done: nothing is changed before that is known.
+	for (const QString& key : todo)
 	{
-		QStringList kept;
-		for (Track* track : song->tracks())
+		const QString id = key.mid(2);
+		if (key.startsWith("t:"))
 		{
-			const QString id = QString::number(track->id());
-			if (given.tracks.contains(id)) { kept.append(id); }
-			else if (track->type() == Track::Type::Pattern) { return false; }
-			else { removed.append(track); }
+			const bool had = was.tracks.contains(id), has = wanted.tracks.contains(id);
+			if ((had && (!here(id) || !plain(was.tracks.value(id)))) || (has && !plain(wanted.tracks.value(id)))) { return false; }
+			if (has && !had && object(id)) { return false; }
 		}
-		// Tracks that went, and new ones at the end. Tracks that changed places are for a whole load.
-		if (given.order.mid(0, kept.size()) != kept) { return false; }
-		added = given.order.mid(kept.size());
-		for (const QString& id : added)
-		{
-			if (journal->journallingObject(static_cast<jo_id_t>(id.toInt())) || !plain(given.tracks.value(id))) { return false; }
-		}
+		else if (key.startsWith("c:") && wanted.clips.contains(id) && !here(wanted.clipTrack.value(id))
+			&& !todo.contains("t:" + wanted.clipTrack.value(id))) { return false; }
 	}
-	QList<QPair<Track*, QDomElement>> restored;
-	for (const QString& part : parts)
+	if (todo.contains("order"))
 	{
-		if (!part.startsWith("track:")) { continue; }
-		const QString id = part.mid(6);
-		if (added.contains(id) || !given.tracks.contains(id)) { continue; }
-		Track* track = here(id);
-		if (!track || !plain(given.tracks.value(id))) { return false; }
-		restored.append({track, given.tracks.value(id)});
+		for (const Track* track : song->tracks()) { if (track->type() == Track::Type::Pattern) { return false; } }
 	}
 
 	const auto ids = idsByPlace();
@@ -559,21 +971,97 @@ bool AideSession::applyParts(const QString& content, const QSet<QString>& parts)
 	// None of this is an edit of the person's here, and none of it is theirs to undo.
 	journal->setJournalling(false);
 	JournallingObject::s_restoreIds = true;
-	if (parts.contains("mixer") && !given.mixer.isNull())
+	if (todo.contains("head")) { song->loadHead(wanted.head); }
+	if (todo.contains("mixer") && !wanted.mixer.isNull())
 	{
-		Engine::mixer()->restoreState(given.mixer);
+		Engine::mixer()->restoreState(wanted.mixer);
 		if (gui::getGUI() && gui::getGUI()->mixerView()) { gui::getGUI()->mixerView()->refreshDisplay(); }
 	}
-	if (parts.contains("head")) { song->loadHead(given.head); }
-	for (Track* track : removed) { aideRemoveTrack(track); }
-	for (const auto& [track, state] : restored) { track->restoreState(state); }
-	for (const QString& id : added) { Track::create(given.tracks.value(id), song); }
+	// A track that is restored or made comes with its clips and its controls' values.
+	QSet<QString> whole;
+	for (const QString& key : todo)
+	{
+		if (!key.startsWith("t:")) { continue; }
+		const QString id = key.mid(2);
+		if (!wanted.tracks.contains(id))
+		{
+			if (Track* track = here(id)) { aideRemoveTrack(track); }
+			whole.insert(id);
+		}
+		else if (was.tracks.contains(id))
+		{
+			here(id)->restoreState(wanted.tracks.value(id));
+			whole.insert(id);
+		}
+	}
+	for (const QString& id : wanted.order)
+	{
+		if (!todo.contains("t:" + id) || was.tracks.contains(id)) { continue; }
+		Track::create(wanted.tracks.value(id), song);
+		whole.insert(id);
+	}
+	for (const QString& key : todo)
+	{
+		if (!key.startsWith("c:")) { continue; }
+		const QString id = key.mid(2);
+		auto* clip = dynamic_cast<Clip*>(object(id));
+		if (!wanted.clips.contains(id))
+		{
+			if (clip && !whole.contains(was.clipTrack.value(id)))
+			{
+				const auto guard = Engine::audioEngine()->requestChangesGuard();
+				delete clip;
+			}
+			continue;
+		}
+		const QString trackId = wanted.clipTrack.value(id);
+		if (whole.contains(trackId)) { continue; }
+		Track* track = here(trackId);
+		if (!track) { continue; }
+		if (clip && clip->getTrack() != track)
+		{
+			const auto guard = Engine::audioEngine()->requestChangesGuard();
+			delete clip;
+			clip = nullptr;
+		}
+		if (!clip) { clip = track->createClip(TimePos(0)); }
+		clip->restoreState(wanted.clips.value(id));
+	}
+	for (const QString& key : todo)
+	{
+		if (!key.startsWith("m:")) { continue; }
+		auto* model = dynamic_cast<AutomatableModel*>(object(key.mid(2)));
+		if (model) { model->setValue(LocaleHelper::toFloat(wanted.text.value(key))); }
+	}
+	if (todo.contains("order"))
+	{
+		int place = 0;
+		for (const QString& id : wanted.order)
+		{
+			if (Track* track = here(id)) { aideMoveTrack(track, place++); }
+		}
+	}
 	AutomationClip::resolveAllIDs();
 	JournallingObject::s_restoreIds = false;
 	journal->setJournalling(journalling);
-	giveIdsBack(ids);
+	giveIdsBack(ids, idsIn(target));
 	song->setModified();
 	return true;
+}
+
+/*! Takes the units `keys` of `content` into the song here, which reads as `mine` now, and leaves the rest of
+ *  the song as it is here. False when `content` is no song. `unmerged` gets the units that had nowhere to go. */
+bool AideSession::takeIn(const QString& mine, const QString& content, const QSet<QString>& keys, QSet<QString>* unmerged)
+{
+	const Merged target = merged(mine, content, keys);
+	if (!target.ok) { return false; }
+	if (unmerged) { *unmerged = target.unmerged; }
+	if (bring(mine, target.xml, keys - target.unmerged))
+	{
+		rebase();
+		return true;
+	}
+	return replaceSong(target.xml);
 }
 
 // Nothing is read or loaded while LMMS loads, renders or acts for the cogent, or while the person holds
@@ -587,36 +1075,139 @@ bool AideSession::idle() const
 	return true;
 }
 
+// What this copy is working on: what a checkpoint said was touched, what has changed and is not sent yet, and
+// what was proposed and has no answer yet. The session is told, so that nobody else's change to it is taken
+// meanwhile.
+void AideSession::watchHolds()
+{
+	ProjectJournal* journal = Engine::projectJournal();
+	const int edits = journal->editCount();
+	const bool held = qobject_cast<QGuiApplication*>(QCoreApplication::instance()) && QGuiApplication::mouseButtons() != Qt::NoButton;
+	if (edits != m_holdEdits)
+	{
+		m_holdEdits = edits;
+		m_touched += keysOf(journal->journallingObject(journal->lastCheckPointed()));
+		m_sinceTouch.restart();
+	}
+	else if (!m_touched.isEmpty() && !held && m_sinceTouch.elapsed() > HotMs) { m_touched.clear(); }
+	QSet<QString> holding = m_touched + m_pending;
+	if (m_waiting) { holding += m_proposedParts; }
+	if (holding == m_holding) { return; }
+	m_holding = holding;
+	if (m_mode == Mode::Public) { hold(m_me, holding); }
+	else { sendTo(m_socket, {{"type", "hold"}, {"parts", partList(holding)}}); }
+}
+
+// The owner notes what a member works on. A unit is the first one's who said so, until they let go of it.
+void AideSession::hold(const QString& member, const QSet<QString>& keys)
+{
+	for (auto holder = m_holders.begin(); holder != m_holders.end();)
+	{
+		if (holder.value() == member && !keys.contains(holder.key())) { holder = m_holders.erase(holder); }
+		else { ++holder; }
+	}
+	for (const QString& key : keys)
+	{
+		if (!m_holders.contains(key)) { m_holders.insert(key, member); }
+	}
+	QHash<QString, QStringList> byMember;
+	for (auto holder = m_holders.constBegin(); holder != m_holders.constEnd(); ++holder) { byMember[holder.value()].append(holder.key()); }
+	QJsonObject editing;
+	for (auto each = byMember.begin(); each != byMember.end(); ++each)
+	{
+		each->sort();
+		editing.insert(each.key(), QJsonArray::fromStringList(*each));
+	}
+	if (editing == m_editing) { return; }
+	m_editing = editing;
+	toAll({{"type", "holds"}, {"holds", m_editing}});
+	emit changed();
+}
+
+QString AideSession::nameOf(const QString& member) const
+{
+	for (const auto& each : m_members)
+	{
+		if (each.toObject().value("id").toString() == member) { return each.toObject().value("name").toString(); }
+	}
+	return member;
+}
+
+// What the others in the session are working on, as `{member, name, what, parts}`.
+QJsonArray AideSession::editing() const
+{
+	QJsonArray list;
+	for (auto each = m_editing.constBegin(); each != m_editing.constEnd(); ++each)
+	{
+		if (each.key() == m_me) { continue; }
+		list.append(QJsonObject{{"member", each.key()}, {"name", nameOf(each.key())},
+			{"what", QJsonArray::fromStringList(whatAre(partsIn(each.value())))}, {"parts", each.value()}});
+	}
+	return list;
+}
+
+// Something the session tells this copy alone: its person reads it in the chat, and its cogent with them.
+void AideSession::note(const QString& text)
+{
+	QJsonObject message{{"seq", m_messages.isEmpty() ? 0 : m_messages.last().toObject().value("seq").toInt()},
+		{"kind", "session"}, {"text", text}, {"at", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
+		{"yours", false}, {"only_you", true}};
+	m_messages.append(message);
+	while (m_messages.size() > MessagesKept) { m_messages.removeFirst(); }
+	emit messageAdded(message);
+}
+
+// The owner did not take some of what this copy changed: its person and its cogent are told what, and why.
+void AideSession::notTaken(const QJsonArray& dropped, int revision)
+{
+	if (dropped.isEmpty()) { return; }
+	QStringList lines;
+	for (const auto& each : dropped)
+	{
+		const QJsonObject one = each.toObject();
+		lines.append(QString("%1: %2").arg(one.value("what").toString(), one.value("why").toString()));
+	}
+	m_notTaken = QJsonObject{{"revision", revision}, {"parts", dropped}};
+	note(tr("Not taken into the session's song, and set back here: %1").arg(lines.join(" ")));
+	emit changed();
+}
+
 void AideSession::tick()
 {
-	if ((m_mode != Mode::Public && m_mode != Mode::Joined) || !idle()) { return; }
+	if (m_mode != Mode::Public && m_mode != Mode::Joined) { return; }
+	watchHolds();
+	if (!idle()) { return; }
 
-	// A guest loads the newest song the owner sent. What was changed here and not yet taken is lost.
-	if (m_mode == Mode::Joined && m_arrivedRevision >= 0)
+	// A guest takes in the newest song the owner sent: the units that are new in it, and the rest stays as
+	// it is here. While a proposal of this copy's has no answer, what arrives waits: the answer says what of
+	// the proposal stands.
+	if (m_mode == Mode::Joined && m_arrivedRevision >= 0 && !m_waiting)
 	{
 		const QString content = m_arrived;
 		const int revision = m_arrivedRevision;
-		const QSet<QString> parts = m_arrivedParts;
+		QSet<QString> parts = m_arrivedParts;
 		const bool whole = m_arrivedWhole;
 		m_arrived.clear();
 		m_arrivedRevision = -1;
 		m_arrivedParts.clear();
 		m_arrivedWhole = false;
-		// Part by part where that can be: what was changed here in other parts stays, and is proposed next.
 		QString mine;
-		QSet<QString> here;
-		if (!whole && !m_synced.isEmpty() && readLocal(mine)) { here = changedParts(m_synced, mine); }
 		bool taken = false;
-		if (!whole && !m_synced.isEmpty() && !here.contains("*") && applyParts(content, parts))
+		if (!whole && !m_synced.isEmpty() && readLocal(mine))
 		{
-			taken = true;
-			rebase();
-			m_ahead += here - parts;
+			// What was changed here in other units stays, and is proposed next.
+			const QSet<QString> here = changedKeys(m_synced, mine) + m_ahead;
+			if (!here.contains("*"))
+			{
+				// The owner's order of the tracks is the order, unless this copy is changing it.
+				if (!here.contains("order")) { parts.insert("order"); }
+				taken = takeIn(mine, content, parts);
+				if (taken) { m_ahead = here - parts; }
+			}
 		}
-		else { taken = replaceSong(content); }
+		if (!taken) { taken = replaceSong(content); }
 		if (taken)
 		{
-			m_tookSince = true;
 			m_loaded = content;
 			m_revision = revision;
 			m_changedBy = m_arrivedBy;
@@ -668,27 +1259,38 @@ void AideSession::tick()
 		{
 			m_settle = false;
 			m_synced = m_seen = content;
+			m_pending.clear();
 		}
 		else if (content != m_synced || !m_ahead.isEmpty())
 		{
+			QSet<QString> parts = changedKeys(m_synced, content);
+			if (playing) { dropAutomated(parts); }
+			m_pending = parts + m_ahead;
 			// Sent once it rests: a knob that is still turning is sent when it stops. A song that plays
 			// does not rest.
 			if (content == m_seen || playing)
 			{
-				if (m_mode == Mode::Public) { newRevision(content, name()); }
+				if (m_mode == Mode::Public) { newRevision(content, parts, name()); }
 				else if (!m_waiting)
 				{
-					const QSet<QString> parts = changedParts(m_synced, content) + m_ahead;
-					m_ahead.clear();
-					m_proposed = content;
-					m_waiting = true;
-					m_tookSince = false;
-					sendTo(m_socket, {{"type", "propose"}, {"base", m_revision}, {"project", packed(content)},
-						{"parts", partList(parts)}});
+					parts += m_ahead;
+					if (parts.isEmpty()) { m_synced = content; }
+					else
+					{
+						m_ahead.clear();
+						m_proposed = content;
+						m_proposedParts = parts;
+						m_waiting = true;
+						m_pending.clear();
+						m_touched.clear();
+						sendTo(m_socket, {{"type", "propose"}, {"base", m_revision}, {"project", packed(content)},
+							{"parts", partList(parts)}});
+					}
 				}
 			}
 			else { m_sinceEdit.restart(); }
 		}
+		else { m_pending.clear(); }
 		m_seen = content;
 	}
 
@@ -696,58 +1298,97 @@ void AideSession::tick()
 	while (m_mode == Mode::Public && !m_proposals.isEmpty()) { take(m_proposals.takeFirst()); }
 }
 
-// The owner's copy has a new song: everyone else gets it, and is told which parts of it are new.
-void AideSession::newRevision(const QString& content, const QString& by)
+// The owner's copy has a new song: everyone else gets it, and is told which units of it are new.
+void AideSession::newRevision(const QString& content, QSet<QString> parts, const QString& by)
 {
-	const QSet<QString> parts = changedParts(m_synced, content);
-	++m_revision;
-	m_changes.insert(m_revision, parts);
-	m_changes.remove(m_revision - RevisionsKept);
+	if (Engine::getSong()->isPlaying()) { dropAutomated(parts); }
 	m_synced = content;
+	m_pending.clear();
+	m_touched.clear();
+	if (parts.isEmpty()) { return; }
+	++m_revision;
+	m_changes.insert(m_revision, {parts, by});
+	m_changes.remove(m_revision - RevisionsKept);
 	m_changedBy = by;
 	toAll({{"type", "state"}, {"rev", m_revision}, {"project", packed(content)}, {"by", by}, {"parts", partList(parts)}});
 	emit changed();
 }
 
+/*! The owner takes what a guest proposed, unit by unit. A unit that someone else changed since the revision
+ *  the guest started from is not taken, and neither is one that someone else is working on: the guest is
+ *  told which, and why, and has the session's own there. The rest of the proposal stands. */
 void AideSession::take(const Proposal& proposal)
 {
-	if (!m_guests.contains(proposal.from)) { return; }
+	const auto guest = m_guests.constFind(proposal.from);
+	if (guest == m_guests.constEnd()) { return; }
+	const QString who = guest->value("name").toString();
+	const QString member = guest->value("id").toString();
 	// What the owner changed and has not sent yet goes first, so it stands.
 	QString mine;
-	if (!m_settle && readLocal(mine) && mine != m_synced) { newRevision(mine, name()); }
+	if (!m_settle && readLocal(mine) && mine != m_synced) { newRevision(mine, changedKeys(m_synced, mine), name()); }
 	const auto refuse = [this, &proposal](const QString& why) {
 		sendGuest(proposal.from, {{"type", "rejected"}, {"rev", m_revision}, {"project", packed(m_synced)},
 			{"by", m_changedBy}, {"why", why}});
 	};
-	QSet<QString> parts = proposal.parts;
-	const bool whole = parts.isEmpty() || parts.contains("*");
+	QSet<QString> keys = proposal.parts;
 	const bool current = proposal.base == m_revision;
-	if (!current)
+	if (keys.isEmpty() || keys.contains("*"))
 	{
-		// From an older revision: it stands if nobody has changed the same parts of the song since.
-		if (whole) { return refuse("The song was changed by someone else first."); }
-		for (int revision = proposal.base + 1; revision <= m_revision; ++revision)
-		{
-			const auto since = m_changes.constFind(revision);
-			if (since == m_changes.constEnd() || since->contains("*") || since->intersects(parts))
-			{
-				return refuse("The same part of the song was changed by someone else first.");
-			}
-		}
+		// A whole song stands only on the song as it is now. Which of its units are new is told here.
+		if (!current) { return refuse(tr("The song was changed by someone else first.")); }
+		keys = changedKeys(m_synced, proposal.content);
 	}
-	if (!whole && applyParts(proposal.content, parts)) { rebase(); }
-	else if (!current) { return refuse("The song was changed by someone else first."); }
-	else if (replaceSong(proposal.content)) { parts = {"*"}; }
-	else { return refuse("That is not a project LMMS can load."); }
-	++m_revision;
-	m_changes.insert(m_revision, parts);
-	m_changes.remove(m_revision - RevisionsKept);
-	m_changedBy = m_guests.value(proposal.from).value("name").toString();
-	const QJsonObject state{{"type", "state"}, {"rev", m_revision}, {"project", packed(m_synced)}, {"by", m_changedBy},
-		{"parts", partList(parts)}};
-	// The proposer has its own change already. If the song had moved on, it was sent the rest before this.
-	sendGuest(proposal.from, {{"type", "accepted"}, {"rev", m_revision}});
-	toAll(state, proposal.from);
+	QJsonArray dropped;
+	const auto drop = [&keys, &dropped](const QString& key, const QString& why) {
+		if (keys.remove(key)) { dropped.append(QJsonObject{{"part", key}, {"what", whatIs(key)}, {"why", why}}); }
+	};
+	for (int revision = proposal.base + 1; revision <= m_revision; ++revision)
+	{
+		const auto since = m_changes.constFind(revision);
+		if (since == m_changes.constEnd() || since->parts.contains("*"))
+		{
+			return refuse(tr("The song was changed by someone else first."));
+		}
+		for (const QString& key : since->parts) { drop(key, tr("%1 changed it first.").arg(since->by)); }
+	}
+	for (const QString& key : QSet<QString>(keys))
+	{
+		const QString holder = m_holders.value(key);
+		if (!holder.isEmpty() && holder != member) { drop(key, tr("%1 is working on it.").arg(nameOf(holder))); }
+	}
+	const QString before = m_synced;
+	if (keys.contains("*"))
+	{
+		if (!replaceSong(proposal.content)) { return refuse(tr("That is not a project LMMS can load.")); }
+		keys = {"*"};
+	}
+	else if (!keys.isEmpty())
+	{
+		QSet<QString> unmerged;
+		QString live;
+		if (!readLocal(live) || !takeIn(live, proposal.content, keys, &unmerged))
+		{
+			return refuse(tr("That is not a project LMMS can load."));
+		}
+		for (const QString& key : unmerged) { drop(key, tr("What it is part of is not in the song any more.")); }
+	}
+	QJsonObject answer{{"type", "accepted"}, {"dropped", dropped}, {"by", who}};
+	if (!keys.isEmpty())
+	{
+		if (!keys.contains("*")) { keys += changedKeys(before, m_synced); }
+		++m_revision;
+		m_changes.insert(m_revision, {keys, who});
+		m_changes.remove(m_revision - RevisionsKept);
+		m_changedBy = who;
+	}
+	answer.insert("rev", m_revision);
+	// The proposer has its own change already. Where the song had moved on, or not all of it was taken, it
+	// gets the song as it is now.
+	if (!current || !dropped.isEmpty()) { answer.insert("project", packed(m_synced)); }
+	sendGuest(proposal.from, answer);
+	if (keys.isEmpty()) { return; }
+	toAll({{"type", "state"}, {"rev", m_revision}, {"project", packed(m_synced)}, {"by", who}, {"parts", partList(keys)}},
+		proposal.from);
 	emit songReplaced(m_revision);
 	emit changed();
 }
@@ -805,7 +1446,7 @@ bool AideSession::publish(const QString& title, QString* why, bool listed)
 	readLocal(m_synced);
 	m_seen = m_synced;
 	m_settle = false;
-	m_edits = Engine::projectJournal()->editCount();
+	m_edits = m_holdEdits = Engine::projectJournal()->editCount();
 	m_timer.start();
 	hostOnRelay();
 	emit changed();
@@ -906,7 +1547,7 @@ void AideSession::fromGuest(const QString& link, const QJsonObject& frame)
 		}
 		sendGuest(link, {{"type", "welcome"}, {"you", id}, {"rev", m_revision}, {"project", packed(m_synced)},
 			{"by", m_changedBy}, {"session", QJsonObject{{"id", m_id}, {"title", m_title}, {"owner", m_owner}}},
-			{"members", m_members}, {"chat", m_messages}});
+			{"members", m_members}, {"chat", m_messages}, {"holds", m_editing}});
 		if (fetch) { return; }
 		tellMembers();
 		addMessage(stamped({}, {}, "session", tr("%1 joined.").arg(who)));
@@ -919,6 +1560,7 @@ void AideSession::fromGuest(const QString& link, const QJsonObject& frame)
 		m_proposals.append({link, frame.value("base").toInt(), unpacked(frame.value("project").toString()),
 			partsIn(frame.value("parts"))});
 	}
+	else if (type == "hold") { hold(guest->value("id").toString(), partsIn(frame.value("parts"))); }
 	else if (type == "say")
 	{
 		const QString text = frame.value("text").toString().left(TextLimit);
@@ -935,6 +1577,7 @@ void AideSession::guestLeft(const QString& link)
 	const QString id = guest->value("id").toString();
 	const QString who = guest->value("name").toString();
 	m_guests.erase(guest);
+	hold(id, {});
 	for (qsizetype index = 0; index < m_members.size(); ++index)
 	{
 		if (m_members.at(index).toObject().value("id") == id) { m_members.removeAt(index); break; }
@@ -1139,6 +1782,8 @@ void AideSession::fromOwner(const QJsonObject& frame)
 		m_synced.clear();
 		m_ahead.clear();
 		m_waiting = false;
+		m_editing = frame.value("holds").toObject();
+		m_holdEdits = Engine::projectJournal()->editCount();
 		m_timer.start();
 		emit changed();
 		// Now, when nothing stands in the way.
@@ -1149,11 +1794,16 @@ void AideSession::fromOwner(const QJsonObject& frame)
 	if (type == "state" || type == "rejected")
 	{
 		const int revision = frame.value("rev").toInt();
-		if (type == "rejected") { m_waiting = false; }
+if (type == "rejected")
+		{
+			m_waiting = false;
+			note(tr("What you changed was not taken into the session's song, and is set back here. %1")
+				.arg(frame.value("why").toString()));
+		}
 		const QString content = unpacked(frame.value("project").toString());
 		// A song this copy has, or has waiting, is not loaded twice.
 		if (revision == m_arrivedRevision || (revision == m_revision && m_arrivedRevision < 0 && content == m_loaded)) { return; }
-		// Told which parts are new, this copy takes those in. A song that was refused is loaded whole: what
+		// Told which units are new, this copy takes those in. A song that was refused is loaded whole: what
 		// was changed here is to go.
 		const QSet<QString> parts = partsIn(frame.value("parts"));
 		if (type == "rejected" || parts.isEmpty() || parts.contains("*")) { m_arrivedWhole = true; }
@@ -1165,11 +1815,26 @@ void AideSession::fromOwner(const QJsonObject& frame)
 	else if (type == "accepted")
 	{
 		m_waiting = false;
-		m_revision = frame.value("rev").toInt();
-		// What was proposed is the session's now. If a song was taken in meanwhile, this copy's reading is
-		// newer than what it proposed, and the parts it proposed are proposed once more.
-		if (!m_tookSince) { m_synced = m_proposed; }
-		m_changedBy = name();
+		const int revision = frame.value("rev").toInt();
+		if (revision != m_revision) { m_changedBy = name(); }
+		m_revision = revision;
+		// What was proposed is what this copy compares with now. The units of it that the owner did not
+		// take are set to the session's own: they arrive with the song the answer carries.
+		m_synced = m_proposed;
+		const QJsonArray dropped = frame.value("dropped").toArray();
+		if (frame.contains("project"))
+		{
+			for (const auto& each : dropped) { m_arrivedParts.insert(each.toObject().value("part").toString()); }
+			m_arrived = unpacked(frame.value("project").toString());
+			m_arrivedRevision = revision;
+			m_arrivedBy = m_changedBy;
+		}
+		notTaken(dropped, revision);
+		emit changed();
+	}
+	else if (type == "holds")
+	{
+		m_editing = frame.value("holds").toObject();
 		emit changed();
 	}
 	else if (type == "chat")
@@ -1247,6 +1912,13 @@ void AideSession::reset(Mode mode)
 	m_arrivedParts.clear();
 	m_arrivedWhole = false;
 	m_ahead.clear();
+	m_pending.clear();
+	m_touched.clear();
+	m_holding.clear();
+	m_proposedParts.clear();
+	m_holders.clear();
+	m_editing = {};
+	m_notTaken = {};
 	m_changes.clear();
 	m_synced.clear();
 	m_loaded.clear();
@@ -1273,18 +1945,24 @@ void registerAideSession(AideSurface& surface, AideSession& session)
 		"In a session, `members` are the people in it, each with a cogent of their own in their own copy of LMMS; "
 		"`revision` counts the changes to the song and `changed_by` is who made the newest. Everyone has the whole "
 		"song. When someone else changes it, that part of the song changes here, and the ids you know still "
-		"hold: a track is the same track in every copy. Read `project` again to see what they did. Two who "
-		"change different parts of the song at once (one track and another, a track and the tempo, the mixer) "
-		"both keep their change. When two change the same part at once, the owner's change stands, or else the "
-		"one that reached the owner first, and the other is lost. Only the user makes a session public, joins "
-		"one or leaves it.",
+		"hold: a track, a clip and a control are the same ones, with the same ids, in every copy. Read `project` "
+		"again to see what they did. The song is shared in small parts: each control's value, each clip with its "
+		"notes, each track's own settings, the mixer. Two who change different parts at once (two knobs of one "
+		"track, two clips, a clip and the tempo) both keep their change. When two change the same part at once, "
+		"the owner's change stands, or else the one that reached the owner first; the other's change to that "
+		"part is set back, and the rest of what they changed stands. `not_taken` is what was last set back "
+		"here: each part as `{part, what, why}`, and the same is said in `session_chat`. Do it again from what "
+		"the part is now if it still should be done. `editing` is what the others are working on right now, "
+		"each as `{name, what, parts}`: a change of yours to such a part is not taken while they work on it, so "
+		"leave it alone or ask them in the chat. Only the user makes a session public, joins one or leaves it.",
 		AideSubscribe::state(250, [&session] { return QJsonValue(session.describe()); }));
 	QObject::connect(&session, &AideSession::changed, aide, [aide] { aide->sensorChanged("session"); });
 
 	surface.addSensor("session_chat",
 		"The session's chat, which every person and every cogent in the session reads and writes: each message as "
 		"`{seq, from, kind, text, at, yours}`, where `kind` is `person`, `cogent` (the cogent of `from`) or "
-		"`session` (someone joined or left) and `yours` marks what your user or you wrote. It is not the chat "
+		"`session` (someone joined or left, or, with `only_you`, the session tells this copy alone that a change "
+		"made here was not taken) and `yours` marks what your user or you wrote. It is not the chat "
 		"between your user and you. Pulled, it is the messages so far, or those after `after_seq`.",
 		AideSubscribe::events(250),
 		{{"after_seq", QJsonObject{{"type", "integer"}, {"minimum", 0}, {"optional", true},

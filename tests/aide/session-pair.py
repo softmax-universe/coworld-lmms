@@ -126,6 +126,50 @@ class Copy:
         walk(self.project(), "")
         return found
 
+    def find(self, wanted):
+        """What the project says of the thing with this id, or None."""
+        def walk(value):
+            if isinstance(value, dict):
+                if value.get("id") == wanted:
+                    return value
+                value = list(value.values())
+            if isinstance(value, list):
+                for inner in value:
+                    found = walk(inner)
+                    if found:
+                        return found
+            return None
+        return walk(self.project())
+
+    def controls(self, track):
+        """A track's own controls' ids, by name."""
+        found = {}
+
+        def walk(value, name):
+            if isinstance(value, dict):
+                if "id" in value and "value" in value:
+                    found.setdefault(str(value.get("name", name)).lower(), value["id"])
+                for key, inner in value.items():
+                    walk(inner, key)
+            elif isinstance(value, list):
+                for inner in value:
+                    walk(inner, name)
+        walk(self.find(track), "")
+        return found
+
+    def value(self, control):
+        return (self.find(control) or {}).get("value")
+
+    def keys(self, clip):
+        return [note["key"] for note in (self.find(clip) or {}).get("notes", [])]
+
+    def clip(self, track, at):
+        """The person adds a clip to a track, and its id."""
+        seen = len(self.lines)
+        self.do(clip=track, at=at)
+        self.wait(lambda: any("clip" in line for line in self.lines[seen:]), "for its new clip")
+        return next(line["clip"] for line in self.lines[seen:] if "clip" in line)
+
     def tracks(self):
         return {track["name"]: track["id"] for track in self.project()["tracks"]}
 
@@ -222,6 +266,48 @@ try:
     ben.has(tempo=133, changed_by="Cy")
     assert any(m["kind"] == "session" and "Cy joined" in m["text"] for m in ben.chat), ben.chat
     step("A third joined, and its change reached both others")
+
+    # Every track, clip and control has the same id in every copy.
+    everywhere = ana.ids()
+    bens, cys = ben.ids(), cy.ids()
+    assert bens == everywhere and cys == everywhere, [
+        (key, everywhere[key], bens.get(key), cys.get(key)) for key in sorted(everywhere)
+        if bens.get(key) != everywhere[key] or cys.get(key) != everywhere[key]][:5]
+    step(f"All {len(everywhere)} ids are the same in the three copies")
+
+    # Two guests turn different knobs of one track at once: both stand.
+    pads = ana.tracks()["Pads"]
+    knobs = ana.controls(pads)
+    volume, panning = knobs["volume"], knobs["panning"]
+    ben.do(set={"id": volume, "value": 60})
+    cy.do(set={"id": panning, "value": -30})
+    for each in (ana, ben, cy):
+        each.wait(lambda: (each.value(volume), each.value(panning)) == (60, -30), "for both knobs of Pads")
+    step("Two guests turned different knobs of one track at once: both stood")
+
+    # And write in different clips of it.
+    first, second = ana.clip(pads, 0), ana.clip(pads, 768)
+    for each in (ben, cy):
+        each.wait(lambda: each.find(first) and each.find(second), "for the two clips")
+    ben.do(notes={"clip": first, "key": 60})
+    cy.do(notes={"clip": second, "key": 67})
+    for each in (ana, ben, cy):
+        each.wait(lambda: (each.keys(first), each.keys(second)) == ([60], [67]), "for both clips' notes")
+    # The knobs are as they were: the track was not made again for its clips.
+    assert (ana.value(volume), ana.value(panning)) == (60, -30)
+    step("Two guests wrote in different clips of one track at once: both stood")
+
+    # Both in the same clip at once: one of them stands everywhere, and the other is told theirs was not taken.
+    ben.do(notes={"clip": first, "key": 62})
+    cy.do(notes={"clip": first, "key": 65})
+    ana.wait(lambda: ana.keys(first) in ([62], [65]), "for one of the two notes")
+    time.sleep(4)
+    stood = ana.keys(first)
+    for each in (ben, cy):
+        each.wait(lambda: each.keys(first) == stood, f"for the note that stood, {stood}")
+    lost = [m for m in ben.chat + cy.chat if m.get("only_you") and "a clip of Pads" in m["text"]]
+    assert len(lost) == 1 and "Not taken" in lost[0]["text"], (lost, ben.chat, cy.chat)
+    step(f"Two guests wrote in the same clip at once: {stood} stood, and the other was told: {lost[0]['text']}")
 
     ben.do(leave=True)
     ben.has(mode="private", tempo=133)

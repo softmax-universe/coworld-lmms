@@ -101,6 +101,8 @@ public:
 	//! Counts the checkpoints taken, the undos and the redos: while it stands
 	//! still, nobody has edited the project through the journal.
 	int editCount() const { return m_editCount; }
+	//! The object the newest checkpoint was taken of, or 0 before any.
+	jo_id_t lastCheckPointed() const { return m_lastCheckPointed; }
 
 	void clearJournal();
 	void stopAllJournalling();
@@ -139,6 +141,7 @@ private:
 
 	CheckPointObserver m_checkPointObserver;
 	int m_editCount = 0;
+	jo_id_t m_lastCheckPointed = 0;
 
 } ;
 
