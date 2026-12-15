@@ -1,0 +1,421 @@
+/*
+ * AideSessionTest.cpp - the session, as a guest, an owner and a cogent see it
+ *
+ * Copyright (c) 2026 Softmax, Inc.
+ *
+ * This file is part of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ *
+ */
+
+#include <QTemporaryDir>
+#include <QWebSocket>
+#include <QWebSocketServer>
+#include <QtTest>
+
+#include "AideSession.h"
+#include "AideSurface.h"
+#include "AideTestCogent.h"
+#include "Engine.h"
+#include "NotePlayHandle.h"
+#include "ProjectJournal.h"
+#include "Song.h"
+
+using namespace lmms;
+
+namespace
+{
+
+QString packed(const QString& xml) { return QString::fromLatin1(qCompress(xml.toUtf8()).toBase64()); }
+QString unpacked(const QJsonValue& base64) { return QString::fromUtf8(qUncompress(QByteArray::fromBase64(base64.toString().toLatin1()))); }
+
+// The same project at another tempo.
+QString atTempo(QString xml, int tempo)
+{
+	return xml.replace(QRegularExpression(R"lit(bpm="\d+")lit"), QString("bpm=\"%1\"").arg(tempo));
+}
+
+// The other end of a session's socket, as a test holds it: every frame that came, and a way to wait for one.
+struct Peer
+{
+	QWebSocket* socket = nullptr;
+	QList<QJsonObject> frames;
+
+	void hold(QWebSocket* held)
+	{
+		socket = held;
+		QObject::connect(socket, &QWebSocket::textMessageReceived, socket,
+			[this](const QString& text) { frames.append(QJsonDocument::fromJson(text.toUtf8()).object()); });
+	}
+	void send(const QJsonObject& frame) { socket->sendTextMessage(QString::fromUtf8(QJsonDocument(frame).toJson(QJsonDocument::Compact))); }
+	//! The next frame of this type, taken out of what came. Empty when none comes.
+	QJsonObject next(const QString& type, int ms = 10000)
+	{
+		QJsonObject found;
+		QTest::qWaitFor([&] {
+			for (qsizetype index = 0; index < frames.size(); ++index)
+			{
+				if (frames.at(index).value("type").toString() == type)
+				{
+					found = frames.takeAt(index);
+					return true;
+				}
+			}
+			return false;
+		}, ms);
+		return found;
+	}
+};
+
+} // namespace
+
+// LMMS's engine with its session and its surface. The cogent lives in this
+// test (AideTestCogent.h), and so does the other end of the session: a
+// socket that joins as a guest's LMMS would, and a server that a session
+// here joins as it would an owner's. What goes over the socket is what
+// doc/aide-session.md says. tests/aide/session-pair.py has three whole
+// copies of LMMS in one session.
+class AideSessionTest : public QObject
+{
+	Q_OBJECT
+private:
+	AideTestCogent* m_cogent = nullptr;
+	AideSurface* m_surface = nullptr;
+	AideSession* m_session = nullptr;
+	QTemporaryDir m_folder;
+
+	static int tempo() { return Engine::getSong()->getTempo(); }
+	// The user sets the tempo, as the tempo box does: a checkpoint, then the value.
+	static void userSetsTempo(int tempo)
+	{
+		Engine::getSong()->tempoModel().addJournalCheckPoint();
+		Engine::getSong()->tempoModel().setValue(tempo);
+	}
+	QJsonObject actuate(const QString& actuator, const QJsonObject& args) { return m_cogent->act(actuator, args); }
+	QJsonObject pulled(const QString& sensor, const QJsonObject& args = {})
+	{
+		return m_cogent->pull(sensor, args).value("result").toObject().value("value").toObject();
+	}
+
+private slots:
+	void initTestCase()
+	{
+		QVERIFY(m_folder.isValid());
+		qputenv("LMMS_SESSION_DIR", m_folder.filePath("sessions").toUtf8());
+		qputenv("LMMS_SESSION_NAME", "Ana");
+		qputenv("LMMS_SESSION_PORT", "0");
+		qputenv("LMMS_SESSION_HOST", "127.0.0.1");
+		m_cogent = new AideTestCogent;
+		NotePlayHandleManager::init();
+		Engine::init(true);
+		Engine::getSong()->createNewProject();
+		Engine::projectJournal()->setJournalling(true);
+		m_surface = new AideSurface(this);
+		m_session = new AideSession(m_surface);
+		registerAideSession(*m_surface, *m_session);
+		m_surface->start();
+		QVERIFY(m_cogent->greeted());
+		QVERIFY(m_cogent->subscribe("session").contains("result"));
+		QVERIFY(m_cogent->subscribe("session_chat").contains("result"));
+	}
+
+	void cleanupTestCase()
+	{
+		delete m_surface;
+		delete m_cogent;
+		Engine::destroy();
+		NotePlayHandleManager::free();
+	}
+
+	void aSessionIsPrivateUntilItIsMadePublic()
+	{
+		QCOMPARE(m_cogent->registered("sensors"), (QStringList{"session", "session_chat", "project_file"}));
+		QCOMPARE(m_cogent->registered("actuators"), (QStringList{"session_say", "load_project_file"}));
+		QTRY_COMPARE(m_cogent->newest("session"), (QJsonObject{{"mode", "private"}, {"you", "Ana"}}));
+		QCOMPARE(m_session->members().size(), 0);
+		// Nobody to say it to.
+		QCOMPARE(AideTestCogent::kindOf(actuate("session_say", {{"text", "Anyone?"}})), QString("failed"));
+		QVERIFY(!m_session->say("Anyone?"));
+	}
+
+	void theCogentKeepsTheProjectAsAFileAndGivesOneBack()
+	{
+		userSetsTempo(97);
+		const QJsonObject file = pulled("project_file");
+		QCOMPARE(file.value("name").toString(), QString("untitled.mmpz"));
+		const QByteArray bytes = QByteArray::fromBase64(file.value("base64").toString().toLatin1());
+		QCOMPARE(file.value("bytes").toInt(), int(bytes.size()));
+		// What an .mmpz file is: the XML, compressed as Qt does it.
+		const QString xml = QString::fromUtf8(qUncompress(bytes));
+		QVERIFY(xml.contains("<lmms-project") && xml.contains("bpm=\"97\""));
+		const QJsonObject text = pulled("project_file", {{"format", "mmp"}});
+		QCOMPARE(text.value("name").toString(), QString("untitled.mmp"));
+		QCOMPARE(text.value("xml").toString(), xml);
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->pull("project_file", {{"format", "wav"}})), QString("invalid"));
+
+		// Given back at another tempo. The user's unsaved work is theirs to lose.
+		QVERIFY(Engine::getSong()->isModified());
+		QCOMPARE(AideTestCogent::kindOf(actuate("load_project_file", {{"xml", atTempo(xml, 81)}})), QString("forbidden"));
+		QCOMPARE(tempo(), 97);
+		QVERIFY(actuate("load_project_file", {{"xml", atTempo(xml, 81)}, {"discard_changes", true}}).contains("result"));
+		QCOMPARE(tempo(), 81);
+		QVERIFY(actuate("load_project_file", {{"base64", packed(atTempo(xml, 83))}, {"discard_changes", true}}).contains("result"));
+		QCOMPARE(tempo(), 83);
+		QCOMPARE(AideTestCogent::kindOf(actuate("load_project_file", {{"xml", "<html/>"}, {"discard_changes", true}})), QString("invalid"));
+		QCOMPARE(AideTestCogent::kindOf(actuate("load_project_file", {})), QString("invalid"));
+		QCOMPARE(tempo(), 83);
+	}
+
+	void anOwnerAndAGuest()
+	{
+		// Publishing saves the project where it is, and goes on with a copy.
+		const QString own = m_folder.filePath("mine.mmpz");
+		QVERIFY(Engine::getSong()->guiSaveProjectAs(own));
+		userSetsTempo(100);
+		QString why;
+		QVERIFY2(m_session->publish("Jam", &why), qPrintable(why));
+		QCOMPARE(m_session->mode(), AideSession::Mode::Public);
+		const QString fork = Engine::getSong()->projectFileName();
+		QVERIFY2(fork.startsWith(m_folder.filePath("sessions")) && QFileInfo::exists(fork), qPrintable(fork));
+		{
+			// The user's own file has the song as it was when they published.
+			QFile saved(own);
+			QVERIFY(saved.open(QIODevice::ReadOnly));
+			QVERIFY(QString::fromUtf8(qUncompress(saved.readAll())).contains("bpm=\"100\""));
+		}
+		QVERIFY(!m_session->publish("Again", &why));
+		QTRY_COMPARE(m_cogent->newest("session").value("mode").toString(), QString("public"));
+		QCOMPARE(m_cogent->newest("session").value("address").toString(), m_session->address());
+		QCOMPARE(m_cogent->newest("session").value("revision").toInt(), 1);
+
+		// A guest's LMMS joins: it is given the song, the members and the chat.
+		Peer guest;
+		QWebSocket socket;
+		guest.hold(&socket);
+		socket.open(QUrl(m_session->address()));
+		QTRY_COMPARE(socket.state(), QAbstractSocket::ConnectedState);
+		// Nothing is told to one that has not said who it is.
+		guest.send({{"type", "say"}, {"text", "Let me in"}});
+		guest.send({{"type", "join"}, {"name", "  Ben  "}});
+		const QJsonObject welcome = guest.next("welcome");
+		QCOMPARE(welcome.value("rev").toInt(), 1);
+		QCOMPARE(welcome.value("session").toObject().value("title").toString(), QString("Jam"));
+		QCOMPARE(welcome.value("session").toObject().value("owner").toString(), QString("Ana"));
+		QCOMPARE(welcome.value("chat").toArray().size(), 0);
+		const QString song = unpacked(welcome.value("project"));
+		QVERIFY(song.contains("bpm=\"100\""));
+		// The song travels without the places of anyone's windows.
+		QVERIFY(!QRegularExpression(R"(<trackcontainer[^>]*\bvisible=)").match(song).hasMatch());
+		const QString me = welcome.value("you").toString();
+		QCOMPARE(guest.next("members").value("members").toArray().size(), 2);
+		QTRY_COMPARE(m_cogent->newest("session").value("members").toArray().size(), 2);
+		QCOMPARE(guest.next("chat").value("message").toObject().value("text").toString(), QString("Ben joined."));
+
+		// What the owner changes, everyone gets.
+		userSetsTempo(111);
+		const QJsonObject second = guest.next("state");
+		QCOMPARE(second.value("rev").toInt(), 2);
+		QCOMPARE(second.value("by").toString(), QString("Ana"));
+		QVERIFY(unpacked(second.value("project")).contains("bpm=\"111\""));
+		// And so what the owner's cogent changes.
+		QVERIFY(actuate("load_project_file", {{"xml", atTempo(song, 112)}}).contains("result"));
+		const QJsonObject third = guest.next("state");
+		QCOMPARE(third.value("rev").toInt(), 3);
+		QVERIFY(unpacked(third.value("project")).contains("bpm=\"112\""));
+
+		// What a guest proposes from the current revision is loaded here.
+		guest.send({{"type", "propose"}, {"base", 3}, {"project", packed(atTempo(song, 122))}});
+		QCOMPARE(guest.next("accepted").value("rev").toInt(), 4);
+		QCOMPARE(tempo(), 122);
+		QTRY_COMPARE(m_cogent->newest("session").value("changed_by").toString(), QString("Ben"));
+		QCOMPARE(Engine::getSong()->projectFileName(), fork);
+		// From an older one it is refused, and the guest is sent the song as it is.
+		guest.send({{"type", "propose"}, {"base", 3}, {"project", packed(atTempo(song, 133))}});
+		const QJsonObject refused = guest.next("rejected");
+		QCOMPARE(refused.value("rev").toInt(), 4);
+		QVERIFY(unpacked(refused.value("project")).contains("bpm=\"122\""));
+		QCOMPARE(tempo(), 122);
+		// What is no project is refused too, and nothing is loaded.
+		guest.send({{"type", "propose"}, {"base", 4}, {"project", packed("<html/>")}});
+		QCOMPARE(guest.next("rejected").value("rev").toInt(), 4);
+		QCOMPARE(tempo(), 122);
+
+		// When both change the song at once, the owner's change stands.
+		userSetsTempo(90);
+		guest.send({{"type", "propose"}, {"base", 4}, {"project", packed(atTempo(song, 95))}});
+		const QJsonObject owners = guest.next("state");
+		QCOMPARE(owners.value("rev").toInt(), 5);
+		QVERIFY(unpacked(owners.value("project")).contains("bpm=\"90\""));
+		QCOMPARE(guest.next("rejected").value("rev").toInt(), 5);
+		QCOMPARE(tempo(), 90);
+
+		// A session at rest stays at its revision.
+		QTest::qWait(7000);
+		QCOMPARE(m_session->revision(), 5);
+		QVERIFY(guest.next("state", 100).isEmpty());
+
+		// The chat: a person and two cogents.
+		const qsizetype heard = m_cogent->events("session_chat").size();
+		guest.send({{"type", "say"}, {"text", "I'll try a walking bass."}, {"kind", "cogent"}});
+		const QJsonObject said = guest.next("chat").value("message").toObject();
+		QCOMPARE(said.value("from").toString(), QString("Ben"));
+		QCOMPARE(said.value("kind").toString(), QString("cogent"));
+		QCOMPARE(said.value("member").toString(), me);
+		QTRY_COMPARE(m_cogent->events("session_chat").size(), heard + 1);
+		const QJsonObject event = m_cogent->events("session_chat").last().toObject();
+		QCOMPARE(event.value("text").toString(), QString("I'll try a walking bass."));
+		QCOMPARE(event.value("yours").toBool(), false);
+		QVERIFY(actuate("session_say", {{"text", "Go on. I'll leave the low end to you."}}).contains("result"));
+		const QJsonObject answer = guest.next("chat").value("message").toObject();
+		QCOMPARE(answer.value("from").toString(), QString("Ana"));
+		QCOMPARE(answer.value("kind").toString(), QString("cogent"));
+		QVERIFY(m_session->say("Sounds good to me."));
+		QCOMPARE(guest.next("chat").value("message").toObject().value("kind").toString(), QString("person"));
+		QTRY_COMPARE(m_cogent->events("session_chat").size(), heard + 3);
+		QCOMPARE(m_cogent->events("session_chat").last().toObject().value("yours").toBool(), true);
+		const QJsonArray history = pulled("session_chat", {{"after_seq", said.value("seq").toInt()}}).value("messages").toArray();
+		QCOMPARE(history.size(), 2);
+
+		// One who only takes the song is given it, and is no member.
+		Peer taker;
+		QWebSocket other;
+		taker.hold(&other);
+		other.open(QUrl(m_session->address()));
+		QTRY_COMPARE(other.state(), QAbstractSocket::ConnectedState);
+		taker.send({{"type", "join"}, {"name", "Cy"}, {"fetch", true}});
+		const QJsonObject taken = taker.next("welcome");
+		QVERIFY(unpacked(taken.value("project")).contains("bpm=\"90\""));
+		QCOMPARE(taken.value("chat").toArray().size(), 4);
+		QCOMPARE(m_session->members().size(), 2);
+		other.close();
+
+		// A guest that goes is gone from the members.
+		Peer third_;
+		QWebSocket leaver;
+		third_.hold(&leaver);
+		leaver.open(QUrl(m_session->address()));
+		QTRY_COMPARE(leaver.state(), QAbstractSocket::ConnectedState);
+		third_.send({{"type", "join"}, {"name", "Dee"}});
+		QTRY_COMPARE(m_session->members().size(), 3);
+		leaver.close();
+		QTRY_COMPARE(m_session->members().size(), 2);
+
+		// Made private, the guests are told and let go. The song stays.
+		m_session->makePrivate();
+		QVERIFY(guest.next("closed").value("why").toString().contains("private"));
+		QTRY_COMPARE(socket.state(), QAbstractSocket::UnconnectedState);
+		QCOMPARE(m_session->mode(), AideSession::Mode::Private);
+		QCOMPARE(tempo(), 90);
+		QTRY_COMPARE(m_cogent->newest("session"), (QJsonObject{{"mode", "private"}, {"you", "Ana"}}));
+	}
+
+	void aGuestOfSomeoneElsesSession()
+	{
+		const QString mine = Engine::getSong()->projectFileName();
+		const QString song = m_session->projectXml();
+		QVERIFY(song.contains("<lmms-project"));
+
+		QWebSocketServer server("owner", QWebSocketServer::NonSecureMode);
+		QVERIFY(server.listen(QHostAddress::LocalHost));
+		Peer owner;
+		connect(&server, &QWebSocketServer::newConnection, this, [&] { owner.hold(server.nextPendingConnection()); });
+		QStringList failures;
+		connect(m_session, &AideSession::failed, this, [&](const QString& why) { failures.append(why); });
+
+		m_session->join(QString("127.0.0.1:%1").arg(server.serverPort()));
+		QCOMPARE(m_session->mode(), AideSession::Mode::Joining);
+		QCOMPARE(owner.next("join").value("name").toString(), QString("Ana"));
+		owner.send({{"type", "welcome"}, {"you", "guest1"}, {"rev", 7}, {"project", packed(atTempo(song, 77))}, {"by", "Olu"},
+			{"session", QJsonObject{{"id", "abcd1234"}, {"title", "Night drive"}, {"owner", "Olu"}}},
+			{"members", QJsonArray{QJsonObject{{"id", "owner"}, {"name", "Olu"}, {"owner", true}}, QJsonObject{{"id", "guest1"}, {"name", "Ana"}, {"owner", false}}}},
+			{"chat", QJsonArray{QJsonObject{{"seq", 1}, {"kind", "person"}, {"from", "Olu"}, {"member", "owner"}, {"text", "Welcome."}, {"at", "2026-12-14T10:00:00Z"}}}}});
+		QTRY_COMPARE(m_session->mode(), AideSession::Mode::Joined);
+		QTRY_COMPARE(tempo(), 77);
+		QCOMPARE(m_session->revision(), 7);
+		// The session's song has a file name of its own here: the project that was open keeps its file.
+		const QString copy = Engine::getSong()->projectFileName();
+		QVERIFY2(copy != mine && copy.startsWith(m_folder.filePath("sessions")) && copy.contains("Night drive-abcd1234"), qPrintable(copy));
+		QTRY_COMPARE(m_cogent->newest("session").value("mode").toString(), QString("joined"));
+		QCOMPARE(m_cogent->newest("session").value("owner").toString(), QString("Olu"));
+		QCOMPARE(pulled("session_chat").value("messages").toArray().size(), 1);
+
+		// A change here is proposed from the revision this copy has.
+		userSetsTempo(88);
+		QJsonObject proposal = owner.next("propose");
+		QCOMPARE(proposal.value("base").toInt(), 7);
+		QVERIFY(unpacked(proposal.value("project")).contains("bpm=\"88\""));
+		owner.send({{"type", "accepted"}, {"rev", 8}});
+		QTRY_COMPARE(m_session->revision(), 8);
+		QTest::qWait(4000);
+		QVERIFY(owner.next("propose", 100).isEmpty());
+
+		// What the owner sends is loaded.
+		owner.send({{"type", "state"}, {"rev", 9}, {"project", packed(atTempo(song, 99))}, {"by", "Olu"}});
+		QTRY_COMPARE(tempo(), 99);
+		QCOMPARE(m_session->revision(), 9);
+		QCOMPARE(Engine::getSong()->projectFileName(), copy);
+		QTRY_COMPARE(m_cogent->newest("session").value("changed_by").toString(), QString("Olu"));
+		// An edit made right after that is still an edit.
+		userSetsTempo(101);
+		proposal = owner.next("propose");
+		QCOMPARE(proposal.value("base").toInt(), 9);
+		// Refused: the song the owner has takes its place.
+		owner.send({{"type", "rejected"}, {"rev", 10}, {"project", packed(atTempo(song, 110))}, {"by", "Olu"}, {"why", "Someone was first."}});
+		QTRY_COMPARE(tempo(), 110);
+		QCOMPARE(m_session->revision(), 10);
+
+		// The chat goes through the owner.
+		QVERIFY(actuate("session_say", {{"text", "Shall I double the hats?"}}).contains("result"));
+		const QJsonObject said = owner.next("say");
+		QCOMPARE(said.value("kind").toString(), QString("cogent"));
+		owner.send({{"type", "chat"}, {"message", QJsonObject{{"seq", 2}, {"kind", "cogent"}, {"from", "Ana"}, {"member", "guest1"},
+			{"text", said.value("text")}, {"at", "2026-12-14T10:01:00Z"}}}});
+		QTRY_COMPARE(m_session->messages().size(), 2);
+		QCOMPARE(m_session->messages().last().toObject().value("yours").toBool(), true);
+
+		// Leaving keeps the song, and the owner hears no more.
+		m_session->leave();
+		QCOMPARE(m_session->mode(), AideSession::Mode::Private);
+		QCOMPARE(tempo(), 110);
+		QTRY_COMPARE(owner.socket->state(), QAbstractSocket::UnconnectedState);
+		userSetsTempo(120);
+		QTest::qWait(1000);
+		QVERIFY(failures.isEmpty());
+
+		// An owner that goes away ends the session here, and the song stays.
+		m_session->join(QString("ws://127.0.0.1:%1").arg(server.serverPort()));
+		QCOMPARE(owner.next("join").value("name").toString(), QString("Ana"));
+		owner.send({{"type", "welcome"}, {"you", "guest2"}, {"rev", 1}, {"project", packed(atTempo(song, 66))},
+			{"session", QJsonObject{{"id", "abcd1234"}, {"title", "Night drive"}, {"owner", "Olu"}}}});
+		QTRY_COMPARE(tempo(), 66);
+		owner.socket->close();
+		QTRY_COMPARE(m_session->mode(), AideSession::Mode::Private);
+		QCOMPARE(failures.size(), 1);
+		QCOMPARE(tempo(), 66);
+
+		// Nobody at the address.
+		server.close();
+		m_session->join(QString("127.0.0.1:%1").arg(server.serverPort()));
+		QTRY_COMPARE(failures.size(), 2);
+		QCOMPARE(m_session->mode(), AideSession::Mode::Private);
+		m_session->join("not an address");
+		QCOMPARE(failures.size(), 3);
+	}
+};
+
+QTEST_GUILESS_MAIN(AideSessionTest)
+#include "AideSessionTest.moc"

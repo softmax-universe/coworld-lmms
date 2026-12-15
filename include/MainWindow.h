@@ -162,6 +162,7 @@ public slots:
 	void toggleProjectNotesWin();
 	void toggleMicrotunerWin();
 	void toggleCogentWin();
+	void toggleSessionWin();
 	void toggleMixerWin();
 	void togglePianoRollWin();
 	void toggleControllerRack();

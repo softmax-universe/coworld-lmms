@@ -131,6 +131,7 @@ QString packed(const QString& xml) { return QString::fromLatin1(qCompress(xml.to
 QString unpacked(const QString& base64)
 {
 	const QByteArray bytes = QByteArray::fromBase64(base64.toLatin1());
+	if (bytes.isEmpty()) { return {}; }
 	// An .mmp file is the XML itself.
 	if (bytes.trimmed().startsWith('<')) { return QString::fromUtf8(bytes); }
 	return QString::fromUtf8(qUncompress(bytes));
@@ -257,6 +258,8 @@ QString AideSession::projectXml()
 bool AideSession::loadProjectXml(const QString& xml, const QString& fileName)
 {
 	if (!isProject(xml)) { return false; }
+	// A copy: the name given may be the song's own, which the load changes on its way.
+	const QString name = fileName;
 	const QString path = m_folder.filePath("session.mmp");
 	QFile file(path);
 	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || file.write(xml.toUtf8()) < 0) { return false; }
@@ -265,7 +268,7 @@ bool AideSession::loadProjectXml(const QString& xml, const QString& fileName)
 	// A song that was playing plays on from where it was.
 	const bool playing = song->isPlaying() && song->playMode() == Song::PlayMode::Song;
 	const auto ticks = song->getPlayPos(Song::PlayMode::Song).getTicks();
-	song->loadUnsavedProject(path, fileName);
+	song->loadUnsavedProject(path, name);
 	if (playing)
 	{
 		song->playSong();
@@ -446,7 +449,7 @@ bool AideSession::publish(const QString& title, QString* why)
 	Song* song = Engine::getSong();
 	// The person's own file first, as the song is now. The session then works on a copy of it.
 	const QString own = song->projectFileName();
-	if (!own.isEmpty() && song->isModified() && !song->guiSaveProject())
+	if (!own.isEmpty() && !song->guiSaveProject())
 	{
 		return fail(tr("The project could not be saved to %1.").arg(own));
 	}

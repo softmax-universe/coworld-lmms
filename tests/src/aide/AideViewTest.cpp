@@ -217,13 +217,15 @@ private slots:
 	void theSensorIsOfferedWithTheOthers()
 	{
 		const QStringList names = m_cogent->registered("sensors");
-		QCOMPARE(names, (QStringList{"project", "transport", "user_action", "levels", "library", "audio", "view", "interface"}));
+		QCOMPARE(names, (QStringList{"project", "transport", "user_action", "levels", "library", "audio", "view", "interface",
+			"session", "session_chat", "project_file"}));
 		QCOMPARE(m_cogent->registration("sensors", "view").value("subscribe").toObject(),
 			(QJsonObject{{"reports", "state"}, {"min_interval_ms", 250}}));
 		QVERIFY(!m_cogent->registration("sensors", "view").contains("pull"));
 		QVERIFY(!m_cogent->registration("sensors", "interface").contains("subscribe"));
 		// What the engine has, and what only a window can do: show, point_at, stop_pointing.
-		QCOMPARE(m_cogent->registered("actuators").size(), 32);
+		// And the session's two.
+		QCOMPARE(m_cogent->registered("actuators").size(), 34);
 
 		// Subscribed to, it is pushed at once as it is.
 		QVERIFY(m_cogent->subscribe("view").contains("result"));

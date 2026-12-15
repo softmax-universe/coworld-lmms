@@ -87,6 +87,7 @@
 
 #include "AideDescribe.h"
 #include "AideSession.h"
+#include "AideSessionView.h"
 #include "AideSurface.h"
 #include "AutomatableModel.h"
 #include "AutomationEditor.h"
@@ -170,6 +171,7 @@ QWidget* windowNamed(const QString& name)
 	if (name == "piano_roll") { return gui->pianoRoll(); }
 	if (name == "automation_editor") { return gui->automationEditor(); }
 	if (name == "mixer") { return gui->mixerView(); }
+	if (name == "session") { return gui->getAideSessionView(); }
 	return nullptr;
 }
 

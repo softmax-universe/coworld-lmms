@@ -1,0 +1,224 @@
+/*
+ * AideSessionView.cpp - the window of the session: who is in it, and its chat
+ *
+ * Copyright (c) 2026 Softmax, Inc.
+ *
+ * This file is part of LMMS - https://lmms.io
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public
+ * License along with this program (see COPYING); if not, write to the
+ * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ * Boston, MA 02110-1301 USA.
+ *
+ */
+
+#include "AideSessionView.h"
+
+#include <QHBoxLayout>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMdiSubWindow>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QScrollBar>
+#include <QTextBrowser>
+#include <QVBoxLayout>
+
+#include "AideSession.h"
+#include "GuiApplication.h"
+#include "MainWindow.h"
+#include "SubWindow.h"
+
+namespace lmms::gui
+{
+
+AideSessionView::AideSessionView(AideSession* session) :
+	m_session(session),
+	m_status(new QLabel(this)),
+	m_publish(new QPushButton(this)),
+	m_join(new QPushButton(tr("Join..."), this)),
+	m_fork(new QPushButton(tr("Fork..."), this)),
+	m_leave(new QPushButton(tr("Leave"), this)),
+	m_name(new QLineEdit(this)),
+	m_messages(new QTextBrowser(this)),
+	m_input(new QLineEdit(this))
+{
+	setWindowTitle(tr("Session"));
+	setMinimumSize(300, 240);
+	m_status->setWordWrap(true);
+	// The address is there to be copied and given to someone.
+	m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	m_join->setToolTip(tr("Work on someone's song with them: the project here is replaced by theirs"));
+	m_fork->setToolTip(tr("Take a session's song as a song of your own"));
+	m_leave->setToolTip(tr("Leave the session and keep the song as it is now"));
+	m_name->setToolTip(tr("What the others in a session see you as"));
+	m_messages->setOpenLinks(false);
+
+	auto* buttons = new QHBoxLayout;
+	buttons->addWidget(m_publish);
+	buttons->addWidget(m_join);
+	buttons->addWidget(m_fork);
+	buttons->addWidget(m_leave);
+	buttons->addStretch(1);
+	auto* nameRow = new QHBoxLayout;
+	nameRow->addWidget(new QLabel(tr("Your name"), this));
+	nameRow->addWidget(m_name, 1);
+	auto* layout = new QVBoxLayout(this);
+	layout->setContentsMargins(4, 4, 4, 4);
+	layout->setSpacing(4);
+	layout->addWidget(m_status);
+	layout->addLayout(buttons);
+	layout->addLayout(nameRow);
+	layout->addWidget(m_messages, 1);
+	layout->addWidget(m_input);
+
+	connect(m_publish, &QPushButton::clicked, this, &AideSessionView::publishOrNot);
+	connect(m_join, &QPushButton::clicked, this, &AideSessionView::join);
+	connect(m_fork, &QPushButton::clicked, this, &AideSessionView::fork);
+	connect(m_leave, &QPushButton::clicked, m_session, &AideSession::leave);
+	connect(m_name, &QLineEdit::editingFinished, this, [this] {
+		if (m_name->text().simplified() != m_session->name()) { m_session->setName(m_name->text()); }
+	});
+	connect(m_input, &QLineEdit::returnPressed, this, &AideSessionView::send);
+	connect(m_session, &AideSession::changed, this, &AideSessionView::draw);
+	connect(m_session, &AideSession::failed, this, [this](const QString& why) {
+		m_note = why;
+		draw();
+	});
+	draw();
+
+	QMdiSubWindow* window = getGUI()->mainWindow()->addWindowedWidget(this);
+	window->setAttribute(Qt::WA_DeleteOnClose, false);
+	window->resize(380, 420);
+	// Hidden until the user opens it from the View menu or the toolbar.
+	parentWidget()->hide();
+}
+
+void AideSessionView::draw()
+{
+	using Mode = AideSession::Mode;
+	const Mode mode = m_session->mode();
+	if (mode == Mode::Public || mode == Mode::Joined) { m_note.clear(); }
+	m_status->setText(m_note.isEmpty() ? m_session->status() : m_session->status() + "\n" + m_note);
+	m_publish->setText(mode == Mode::Public ? tr("Make private") : tr("Make public"));
+	m_publish->setToolTip(mode == Mode::Public ? tr("End the session: the others keep the song as it is now")
+		: tr("Save the project, and let others join a copy of it"));
+	m_publish->setEnabled(mode == Mode::Private || mode == Mode::Public);
+	m_join->setEnabled(mode == Mode::Private);
+	m_fork->setEnabled(mode == Mode::Private || mode == Mode::Joined);
+	m_leave->setEnabled(mode == Mode::Joining || mode == Mode::Joined);
+	m_name->setEnabled(mode == Mode::Private);
+	if (!m_name->hasFocus()) { m_name->setText(m_session->name()); }
+	const bool inSession = mode == Mode::Public || mode == Mode::Joined;
+	m_input->setEnabled(inSession);
+	m_input->setPlaceholderText(inSession ? tr("Write to everyone in the session...") : tr("The chat is the session's: make it public or join one."));
+
+	QString html;
+	for (const auto& each : m_session->messages())
+	{
+		const QJsonObject message = each.toObject();
+		const QString kind = message.value("kind").toString();
+		const QString text = message.value("text").toString().toHtmlEscaped().replace("\n", "<br>");
+		if (kind == "session")
+		{
+			html += QString("<p align=\"center\"><i>%1</i></p>").arg(text);
+			continue;
+		}
+		const QString from = message.value("from").toString();
+		const QString who = kind == "cogent" ? tr("%1's cogent").arg(from) : from;
+		html += QString("<p><b>%1</b>%2<br>%3</p>").arg(who.toHtmlEscaped(),
+			message.value("yours").toBool() ? " " + tr("(you)").toHtmlEscaped() : QString(), text);
+	}
+	if (html != m_drawn)
+	{
+		m_drawn = html;
+		m_messages->setHtml(html);
+		m_messages->verticalScrollBar()->setValue(m_messages->verticalScrollBar()->maximum());
+	}
+}
+
+void AideSessionView::publishOrNot()
+{
+	if (m_session->mode() == AideSession::Mode::Public)
+	{
+		m_session->makePrivate();
+		return;
+	}
+	QString why;
+	if (!m_session->publish({}, &why))
+	{
+		m_note = why;
+		draw();
+	}
+}
+
+QString AideSessionView::askAddress(const QString& what)
+{
+	return QInputDialog::getText(this, tr("Session"), what, QLineEdit::Normal, "ws://").trimmed();
+}
+
+void AideSessionView::join()
+{
+	const QString address = askAddress(tr("The address of the session to join, as its owner's Session window shows it:"));
+	if (address.isEmpty() || address == "ws://") { return; }
+	// The session's song takes the place of the project here: the user saves that first, or lets it go.
+	if (!getGUI()->mainWindow()->mayChangeProject(true)) { return; }
+	m_session->join(address);
+}
+
+void AideSessionView::fork()
+{
+	const bool joined = m_session->mode() == AideSession::Mode::Joined;
+	QString address;
+	if (!joined)
+	{
+		address = askAddress(tr("The address of the session whose song to fork:"));
+		if (address.isEmpty() || address == "ws://") { return; }
+	}
+	QMessageBox ask(QMessageBox::Question, tr("Fork"),
+		joined ? tr("You leave the session and keep its song as a song of your own. Is your fork private, or a session others can join?")
+			: tr("You take the session's song as a song of your own, without joining. Is your fork private, or a session others can join?"),
+		QMessageBox::NoButton, this);
+	QAbstractButton* privately = ask.addButton(tr("Private"), QMessageBox::AcceptRole);
+	QAbstractButton* publicly = ask.addButton(tr("Public"), QMessageBox::AcceptRole);
+	ask.addButton(QMessageBox::Cancel);
+	ask.exec();
+	if (ask.clickedButton() != privately && ask.clickedButton() != publicly) { return; }
+	const bool thenPublish = ask.clickedButton() == publicly;
+	if (joined)
+	{
+		const QString title = m_session->title();
+		m_session->leave();
+		QString why;
+		if (thenPublish && !m_session->publish(title, &why))
+		{
+			m_note = why;
+			draw();
+		}
+		return;
+	}
+	if (!getGUI()->mainWindow()->mayChangeProject(true)) { return; }
+	m_session->join(address, true, thenPublish);
+}
+
+void AideSessionView::send()
+{
+	const QString text = m_input->text().trimmed();
+	if (text.isEmpty()) { return; }
+	if (m_session->say(text)) { m_input->clear(); }
+}
+
+} // namespace lmms::gui

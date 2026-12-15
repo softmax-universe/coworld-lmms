@@ -34,6 +34,8 @@
 #include "ControllerRackView.h"
 #ifdef LMMS_HAVE_AIDE
 #include "AideChatView.h"
+#include "AideSession.h"
+#include "AideSessionView.h"
 #include "AideSurface.h"
 #include "AideWorkshop.h"
 #endif
@@ -210,6 +212,11 @@ GuiApplication::GuiApplication()
 		m_aideChatView = new AideChatView(surface);
 		connect(m_aideChatView, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
 		m_aideSurface = surface;
+		// The session this copy is in: private until the user makes it public or joins someone's.
+		auto* session = new AideSession(surface);
+		registerAideSession(*surface, *session);
+		m_aideSessionView = new AideSessionView(session);
+		connect(m_aideSessionView, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
 	}
 #endif
 
@@ -285,6 +292,10 @@ void GuiApplication::childDestroyed(QObject *obj)
 	else if (obj == m_aideChatView)
 	{
 		m_aideChatView = nullptr;
+	}
+	else if (obj == m_aideSessionView)
+	{
+		m_aideSessionView = nullptr;
 	}
 #endif
 	else if (obj == m_controllerRackView)

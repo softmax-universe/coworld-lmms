@@ -32,7 +32,18 @@ class Copy:
     def __init__(self, name):
         self.name = name
         self.folder = os.path.join(HOME, name)
-        os.makedirs(self.folder)
+        os.makedirs(os.path.join(self.folder, "work"))
+        # A configuration of its own, so the user's LMMS settings are neither read nor written.
+        with open(os.path.join(self.folder, "lmmsrc.xml"), "w") as config:
+            config.write(f"""<?xml version="1.0"?>
+<!DOCTYPE lmms-config-file>
+<lmms>
+  <app configured="1" disablebackup="1" openlastproject="0"/>
+  <audioengine audiodev="Dummy (no sound output)" mididev="Dummy (no MIDI support)"/>
+  <paths workingdir="{os.path.join(self.folder, 'work')}/"/>
+  <ui enableautosave="0"/>
+</lmms>
+""")
         env = dict(os.environ, LMMS_SESSION_NAME=name, LMMS_SESSION_DIR=os.path.join(self.folder, "sessions"),
                    LMMS_SESSION_PORT="0", LMMS_SESSION_HOST="127.0.0.1", LMMS_AIDE_WORKSHOP="0",
                    # No cogent: nothing listens there, and nothing of Softmax's is asked.
