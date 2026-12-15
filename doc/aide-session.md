@@ -21,11 +21,13 @@ The window is View > Session (Ctrl+9).
 | Make private | Ends the session. The guests are told, and each keeps the song. |
 
 The window has two chats, on two tabs. **Everyone** is the session's chat, which every person and cogent in
-it reads and writes. **Your cogent** is the user's own chat with their own cogent, the same one the Cogent
-window shows, and nobody else reads it. Each person has a colour, and their cogent has the same one: a
-person's message is filled with it, and their cogent's is framed in it. The colour goes by who they are in the
-session (the owner has the first of eight, the guests the next in the order they came), so it is the same in
-every copy. One's own messages are on the right.
+it reads and writes. What the user writes there is also sent to their own cogent, marked `[To everyone in
+the session]`, since a cogent works only when its user writes to it; nobody else's words are. **Your
+cogent** is the user's own chat with their own cogent, the same one the Cogent window shows, and nobody else
+reads it. Each person has a colour, and their cogent has the same one: a person's message is filled with it,
+and their cogent's is framed in it. The colour goes by who they are in the session (the owner has the first
+of eight, the guests the next in the order they came), so it is the same in every copy. One's own messages
+are on the right.
 
 ## Finding and reaching a session
 

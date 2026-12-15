@@ -43,7 +43,9 @@
 #include <QTabWidget>
 
 #include "AideChatView.h"
+#include "AideDescribe.h"
 #include "AideSession.h"
+#include "AideSurface.h"
 #include "GuiApplication.h"
 #include "MainWindow.h"
 #include "SubWindow.h"
@@ -67,8 +69,10 @@ AideSessionView::AideSessionView(AideSession* session, AideSurface* surface) :
 	m_chats(new QTabWidget(this)),
 	m_cogent(new AideChatView(surface, false)),
 	m_messages(new QTextBrowser(this)),
-	m_input(new QLineEdit(this))
+	m_input(new QLineEdit(this)),
+	m_surface(surface)
 {
+	m_input->setObjectName("everyone_input");
 	setWindowTitle(tr("Session"));
 	setMinimumSize(300, 240);
 	m_status->setWordWrap(true);
@@ -308,7 +312,16 @@ void AideSessionView::send()
 {
 	const QString text = m_input->text().trimmed();
 	if (text.isEmpty()) { return; }
-	if (m_session->say(text)) { m_input->clear(); }
+	if (!m_session->say(text)) { return; }
+	m_input->clear();
+	// Their own cogent is in the room too: it is given what its user said there, as a message of theirs. A
+	// cogent works only when its user writes to it, so reading the room's chat alone would not make it answer.
+	// What the others say is not passed on: nobody but its user gives a cogent work.
+	softmax::aide::Aide* aide = m_surface->aide();
+	if (!aide->connection().ready) { return; }
+	QJsonObject context = aide::describeView();
+	context.insert("said_in", "session_chat");
+	aide->chat()->send(tr("[To everyone in the session] %1").arg(text), context);
 }
 
 } // namespace lmms::gui

@@ -52,6 +52,7 @@
 //   {"front": "mixer"}                   the user brings a window to the front
 //   {"session_ui": {"click": "publish"}} the user clicks a button of the Session window: publish, join, fork, leave, refresh
 //   {"session_ui": {"choose": "Jam"}}    the user picks the session whose line holds this in the window's list
+//   {"session_ui": {"write": "text"}}    the user writes in the window's chat with everyone
 //   {"session_ui": {"list": true}}       print the lines of that list
 //   {"view": true}                       print what the `view` sensor says now
 //   {"picture": "/path/to.png"}          save what LMMS's window shows
@@ -79,6 +80,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QTextBrowser>
 #include <QTabWidget>
@@ -383,6 +385,17 @@ int main(int argc, char** argv)
 				{
 					ok = list->item(row)->text().contains(asked.value("choose").toString());
 					if (ok) { list->setCurrentRow(row); }
+				}
+			}
+			else if (asked.contains("write"))
+			{
+				// The user types in the chat with everyone, and presses Return.
+				auto* input = view->findChild<QLineEdit*>("everyone_input");
+				ok = input && input->isEnabled();
+				if (ok)
+				{
+					input->setText(asked.value("write").toString());
+					emit input->returnPressed();
 				}
 			}
 			// Its two chats: the tabs, and each chat as it is drawn.

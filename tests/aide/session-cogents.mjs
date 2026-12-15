@@ -189,6 +189,17 @@ try {
   assert.match(asked.text, /octave/)
   await ben.hears('his own user', message => message.kind === 'person' && message.yours)
 
+  // What a person writes in the window's chat with everyone also reaches their own cogent, as a message from
+  // them: a cogent works only when its user writes to it. It does not reach the other person's cogent that way.
+  const words = 'Ben, can you thin out the drums? My cogent, please tidy the empty tracks.'
+  assert((await ana.user({ session_ui: { write: words } }, 'session_ui')).ok)
+  await ben.hears('Ana', message => message.kind === 'person' && message.from === 'Ana' && message.text === words)
+  const passed = await ana.cogent.waitFor(frame => frame.method === 'chat.send', { timeoutMs: 30_000, what: "Ana's words in her own chat with her cogent" })
+  assert.equal(passed.frame.params.text, `[To everyone in the session] ${words}`)
+  assert.equal(passed.frame.params.context.said_in, 'session_chat')
+  assert(!ben.cogent.received.some(({ frame }) => frame.method === 'chat.send'), "Ben's cogent was not given work by Ana")
+  step("What Ana wrote to everyone reached her own cogent as a message, and was not sent to Ben's as one")
+
   // The Session window has two chats: everyone's, and the user's with their own cogent. In everyone's, a
   // person and their cogent share a colour, and it is the same colour in every copy: a cogent's message is
   // framed in it. Ana, the owner, has the first colour and Ben the second.

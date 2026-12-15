@@ -89,6 +89,7 @@ private:
 	AideChatView* m_cogent;
 	QTextBrowser* m_messages;
 	QLineEdit* m_input;
+	AideSurface* m_surface;
 	//! Why the last thing asked for did not work, until the next works.
 	QString m_note;
 	QString m_drawn;
