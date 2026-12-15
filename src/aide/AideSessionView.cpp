@@ -40,6 +40,9 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <QTabWidget>
+
+#include "AideChatView.h"
 #include "AideSession.h"
 #include "GuiApplication.h"
 #include "MainWindow.h"
@@ -48,7 +51,7 @@
 namespace lmms::gui
 {
 
-AideSessionView::AideSessionView(AideSession* session) :
+AideSessionView::AideSessionView(AideSession* session, AideSurface* surface) :
 	m_session(session),
 	m_status(new QLabel(this)),
 	m_publish(new QPushButton(this)),
@@ -61,6 +64,8 @@ AideSessionView::AideSessionView(AideSession* session) :
 	m_sessions(new QListWidget(this)),
 	m_refresh(new QPushButton(tr("Refresh"), this)),
 	m_refreshing(new QTimer(this)),
+	m_chats(new QTabWidget(this)),
+	m_cogent(new AideChatView(surface, false)),
 	m_messages(new QTextBrowser(this)),
 	m_input(new QLineEdit(this))
 {
@@ -87,6 +92,8 @@ AideSessionView::AideSessionView(AideSession* session) :
 	m_leave->setObjectName("leave");
 	m_sessions->setObjectName("sessions");
 	m_refresh->setObjectName("refresh");
+	m_chats->setObjectName("chats");
+	m_messages->setObjectName("everyone");
 
 	auto* buttons = new QHBoxLayout;
 	buttons->addWidget(m_publish);
@@ -108,8 +115,18 @@ AideSessionView::AideSessionView(AideSession* session) :
 	layout->addLayout(buttons);
 	layout->addLayout(nameRow);
 	layout->addWidget(m_sessions);
-	layout->addWidget(m_messages, 1);
-	layout->addWidget(m_input);
+	// Two chats: with everyone in the session, and with one's own cogent, which nobody else reads.
+	auto* everyone = new QWidget(this);
+	auto* everyoneLayout = new QVBoxLayout(everyone);
+	everyoneLayout->setContentsMargins(0, 0, 0, 0);
+	everyoneLayout->setSpacing(4);
+	everyoneLayout->addWidget(m_messages, 1);
+	everyoneLayout->addWidget(m_input);
+	m_chats->addTab(everyone, tr("Everyone"));
+	m_chats->addTab(m_cogent, tr("Your cogent"));
+	m_chats->setTabToolTip(0, tr("The session's chat: every person and every cogent in it reads and writes here"));
+	m_chats->setTabToolTip(1, tr("Between you and your own cogent: nobody else in the session reads this"));
+	layout->addWidget(m_chats, 1);
 
 	connect(m_publish, &QPushButton::clicked, this, &AideSessionView::publishOrNot);
 	connect(m_join, &QPushButton::clicked, this, &AideSessionView::join);
@@ -170,21 +187,28 @@ void AideSessionView::draw()
 	m_input->setEnabled(inSession);
 	m_input->setPlaceholderText(inSession ? tr("Write to everyone in the session...") : tr("The chat is the session's: make it public or join one."));
 
+	// The user and their cogent have the colour here that they have in the session's chat.
+	m_cogent->setAccent(AideChatView::accentOf(m_session->me()));
+
+	// Each person has a colour, and their cogent has the same: the person's messages are filled with it and
+	// the cogent's are framed in it.
+	const QPalette colors = m_messages->palette();
 	QString html;
 	for (const auto& each : m_session->messages())
 	{
 		const QJsonObject message = each.toObject();
 		const QString kind = message.value("kind").toString();
-		const QString text = message.value("text").toString().toHtmlEscaped().replace("\n", "<br>");
+		const QString text = message.value("text").toString();
 		if (kind == "session")
 		{
-			html += QString("<p align=\"center\"><i>%1</i></p>").arg(text);
+			html += QString("<p align=\"center\"><i>%1</i></p>").arg(text.toHtmlEscaped().replace("\n", "<br>"));
 			continue;
 		}
 		const QString from = message.value("from").toString();
-		const QString who = kind == "cogent" ? tr("%1's cogent").arg(from) : from;
-		html += QString("<p><b>%1</b>%2<br>%3</p>").arg(who.toHtmlEscaped(),
-			message.value("yours").toBool() ? " " + tr("(you)").toHtmlEscaped() : QString(), text);
+		const bool yours = message.value("yours").toBool();
+		const bool cogent = kind == "cogent";
+		const QString who = cogent ? (yours ? tr("Your cogent") : tr("%1's cogent").arg(from)) : (yours ? tr("%1 (you)").arg(from) : from);
+		html += AideChatView::bubble(colors, AideChatView::accentOf(message.value("member").toString()), cogent, yours, who, text);
 	}
 	if (html != m_drawn)
 	{

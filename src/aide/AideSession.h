@@ -88,6 +88,8 @@ public:
 	Mode mode() const { return m_mode; }
 	//! The session's name, the address others join it at, and the revision of the song this copy has.
 	const QString& title() const { return m_title; }
+	//! Who this copy is in the session, as its messages' `member` says: `owner`, `guest1`... Empty in none.
+	const QString& me() const { return m_me; }
 	const QString& address() const { return m_address; }
 	//! The code a public session has on the relay, once the relay gave it one: who knows it can join.
 	const QString& code() const { return m_code; }

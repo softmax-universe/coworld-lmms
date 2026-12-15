@@ -11,6 +11,8 @@ and hears no more of it, a fork takes the song without joining, and a session ma
 away with the song. No copy has a cogent: the relay it is given is not there. Nothing of the user's is read or
 written. It takes about a minute.
 """
+import shutil
+import signal
 import json
 import os
 import subprocess
@@ -23,6 +25,16 @@ if len(sys.argv) != 2:
     sys.exit(__doc__)
 BUILD = os.path.abspath(sys.argv[1])
 HOME = tempfile.mkdtemp(prefix="lmms-session-")
+PASSED = False
+
+
+def interrupted(*_):
+    """Ctrl-C and a kill end the run as a failure does: through the teardown below."""
+    raise KeyboardInterrupt
+
+
+for each in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(each, interrupted)
 START = time.time()
 
 
@@ -233,10 +245,17 @@ try:
     assert any("private" in why for why in cy.failed), cy.failed
     step("Made private: the guest was sent away with the song")
     print(f"PASS session: three copies of LMMS, in {time.time() - START:.0f}s")
+    PASSED = True
 finally:
+    # However it ends, every copy this started is stopped. Their folder is removed unless the run failed
+    # or SESSION_TEST_KEEP is set.
     for each in copies:
         try:
             each.do(quit=True)
             each.program.wait(5)
         except Exception:
             each.program.kill()
+    if PASSED and not os.environ.get("SESSION_TEST_KEEP"):
+        shutil.rmtree(HOME, ignore_errors=True)
+    else:
+        print(f"  kept {HOME}")

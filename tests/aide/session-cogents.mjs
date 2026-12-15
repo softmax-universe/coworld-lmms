@@ -38,10 +38,20 @@ const build = process.argv[2] && resolve(process.argv[2])
 assert(build, 'Usage: node session-cogents.mjs BUILD_DIR')
 const here = dirname(fileURLToPath(import.meta.url))
 const home = mkdtempSync(join(tmpdir(), 'lmms-session-cogents-'))
+let code = 1
+const children = []
+// However it ends, what this started is stopped: the relay, both copies of LMMS and both cogents' workspaces
+// (test peers on this machine). Their folder is removed unless the test failed or SESSION_TEST_KEEP is set.
+function teardown () {
+  for (const child of children) child.kill('SIGKILL')
+  if (code === 0 && !process.env.SESSION_TEST_KEEP) rmSync(home, { recursive: true, force: true })
+  else console.log(`  kept ${home}`)
+  process.exit(code)
+}
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, teardown)
 const pictures = process.env.SESSION_TEST_PICTURES && resolve(process.env.SESSION_TEST_PICTURES)
 const started = Date.now()
 const step = text => console.log(`${((Date.now() - started) / 1000).toFixed(1).padStart(5)}s  ${text}`)
-const children = []
 
 /** A program whose standard output is JSON lines. */
 function run(program, args, env) {
@@ -117,7 +127,6 @@ async function person(name) {
   }
 }
 
-let code = 1
 try {
   const [ana, ben] = await Promise.all([person('Ana'), person('Ben')])
   await ana.sees('session', 'a private session', value => value.mode === 'private')
@@ -180,6 +189,21 @@ try {
   assert.match(asked.text, /octave/)
   await ben.hears('his own user', message => message.kind === 'person' && message.yours)
 
+  // The Session window has two chats: everyone's, and the user's with their own cogent. In everyone's, a
+  // person and their cogent share a colour, and it is the same colour in every copy: a cogent's message is
+  // framed in it. Ana, the owner, has the first colour and Ben the second.
+  for (const person of [ana, ben]) {
+    const ui = await person.user({ session_ui: { list: true } }, 'session_ui')
+    assert.deepEqual(ui.tabs, ['Everyone', 'Your cogent'])
+    const everyone = ui.chats[0]
+    const framed = accent => everyone.split(`bgcolor="${accent}"`).length - 1
+    assert.equal(framed('#4f9dff'), 1, `${person.name} sees Ana's cogent framed in Ana's colour`)
+    assert.equal(framed('#ff8a3d'), 1, `${person.name} sees Ben's cogent framed in Ben's colour`)
+    assert.match(everyone, person === ben ? /Your cogent/ : /Ben's cogent/)
+    assert.match(everyone, person === ben ? /Ben \(you\)/ : /Ana's cogent|Your cogent/)
+  }
+  step('Both windows show the chat on two tabs, with a colour for each person that their cogent shares')
+
   // Ben's cogent keeps the song as a file of its own.
   const file = await ben.pulls('project_file', { format: 'mmp' })
   assert.match(file.xml, /name="Bass"/)
@@ -202,7 +226,5 @@ try {
 } catch (error) {
   console.log(`FAIL: ${error.message}\n${error.stack?.split('\n').slice(1, 4).join('\n')}\n  see ${home}`)
 } finally {
-  for (const child of children) child.kill('SIGKILL')
-  if (code === 0) rmSync(home, { recursive: true, force: true })
-  process.exit(code)
+  teardown()
 }

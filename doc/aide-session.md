@@ -20,6 +20,13 @@ The window is View > Session (Ctrl+9).
 | Leave | Leaves the session. The song stays as it was at that moment, which is a private fork. |
 | Make private | Ends the session. The guests are told, and each keeps the song. |
 
+The window has two chats, on two tabs. **Everyone** is the session's chat, which every person and cogent in
+it reads and writes. **Your cogent** is the user's own chat with their own cogent, the same one the Cogent
+window shows, and nobody else reads it. Each person has a colour, and their cogent has the same one: a
+person's message is filled with it, and their cogent's is framed in it. The colour goes by who they are in the
+session (the owner has the first of eight, the guests the next in the order they came), so it is the same in
+every copy. One's own messages are on the right.
+
 ## Finding and reaching a session
 
 There are two ways in, and neither has a sign-in.
@@ -177,8 +184,20 @@ of LMMS with their windows (`AideLiveSession --window`, off screen), each connec
 workspace of its own (the SDK's test peer). Ana clicks Make public. Ben's window lists her session; he chooses
 it and clicks Join. Ana's cogent says in the chat what it will try and writes a bass line; Ben's cogent reads
 that, finds the notes in its own copy, answers and sets the tempo; a person writes in the chat; a cogent takes
-the project as a file; Ana makes the session private. About six seconds. With `SESSION_TEST_PICTURES=DIR` it
+the project as a file; both windows show the two tabs and each cogent framed in its person's colour; Ana makes
+the session private. About six seconds. With `SESSION_TEST_PICTURES=DIR` it
 saves a picture of each window.
+
+`tests/aide/session-try.py BUILD_DIR` is for a person to try it by hand: it starts a relay and two copies of
+LMMS, Ana and Ben, each with settings and a projects folder of its own. Ana has your own cogent. Ben has none,
+unless `BEN_SOFTMAX_TOKEN` is the credential of a second account (a test user), and then he has that account's
+cogent in its workspace. Two copies must not share an account.
+
+All of these stop what they started, however they end (also at Ctrl-C or a kill): the relay, every copy of
+LMMS and the test cogents. Their temporary folder is removed, except after a failure, when its path is
+printed, or with `SESSION_TEST_KEEP=1` (`--keep` for `session-try.py`). The cogents of `session-cogents.mjs`
+are test peers inside the test's own process, so nothing of theirs outlives it. Nothing here creates a
+workspace on Softmax or leaves one behind; what a real cogent wrote into its own workspace stays there.
 
 ```sh
 ctest --test-dir build/tests --output-on-failure -R AideSession

@@ -30,6 +30,7 @@
 
 class QCheckBox;
 class QLabel;
+class QTabWidget;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
@@ -40,18 +41,23 @@ namespace lmms
 {
 
 class AideSession;
+class AideSurface;
 
 namespace gui
 {
 
+class AideChatView;
+
 //! A window in which the user makes the session public or private, finds
 //! the public sessions on the relay and joins, forks or leaves one, and
-//! reads and writes the session's chat.
+//! reads and writes the session's chat. Beside that chat, on a tab of its
+//! own, is the user's chat with their own cogent. Each person has a colour
+//! in both, which their cogent shares.
 class AideSessionView : public QWidget
 {
 	Q_OBJECT
 public:
-	explicit AideSessionView(AideSession* session);
+	explicit AideSessionView(AideSession* session, AideSurface* surface);
 
 private:
 	void draw();
@@ -78,6 +84,9 @@ private:
 	QListWidget* m_sessions;
 	QPushButton* m_refresh;
 	QTimer* m_refreshing;
+	//! The session's chat, and the user's with their cogent.
+	QTabWidget* m_chats;
+	AideChatView* m_cogent;
 	QTextBrowser* m_messages;
 	QLineEdit* m_input;
 	//! Why the last thing asked for did not work, until the next works.

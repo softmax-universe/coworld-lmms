@@ -215,7 +215,7 @@ GuiApplication::GuiApplication()
 		// The session this copy is in: private until the user makes it public or joins someone's.
 		auto* session = new AideSession(surface);
 		registerAideSession(*surface, *session);
-		m_aideSessionView = new AideSessionView(session);
+		m_aideSessionView = new AideSessionView(session, surface);
 		connect(m_aideSessionView, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
 	}
 #endif

@@ -80,6 +80,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QListWidget>
+#include <QTextBrowser>
+#include <QTabWidget>
 #include <QPushButton>
 #include <QMdiArea>
 #include <QMdiSubWindow>
@@ -380,7 +382,18 @@ int main(int argc, char** argv)
 					if (ok) { list->setCurrentRow(row); }
 				}
 			}
-			say({{"session_ui", QJsonObject{{"ok", ok}, {"list", lines}, {"shown", list->isVisibleTo(view)}}}});
+			// Its two chats: the tabs, and each chat as it is drawn.
+			auto* chats = view->findChild<QTabWidget*>("chats");
+			QJsonArray tabs, drawn;
+			for (int tab = 0; tab < chats->count(); ++tab)
+			{
+				tabs.append(chats->tabText(tab));
+				const auto* browser = chats->widget(tab)->findChild<QTextBrowser*>();
+				drawn.append(browser ? browser->toHtml() : QString());
+			}
+			if (asked.contains("tab")) { chats->setCurrentIndex(asked.value("tab").toInt()); }
+			say({{"session_ui", QJsonObject{{"ok", ok}, {"list", lines}, {"shown", list->isVisibleTo(view)},
+				{"tabs", tabs}, {"chats", drawn}}}});
 		}
 		else if (command.contains("point")) { say({{"pointed", userPoints(command.value("point").toObject(), false)}}); }
 		else if (command.contains("click")) { say({{"clicked", userPoints(command.value("click").toObject(), true)}}); }

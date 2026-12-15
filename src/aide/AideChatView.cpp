@@ -37,6 +37,8 @@
 #include "AideDescribe.h"
 #include "AideSurface.h"
 #include "GuiApplication.h"
+#include <QRegularExpression>
+
 #include "MainWindow.h"
 #include "SubWindow.h"
 
@@ -58,7 +60,41 @@ QColor mixed(const QColor& from, const QColor& to, double share)
 
 } // namespace
 
-AideChatView::AideChatView(AideSurface* surface) :
+QColor AideChatView::accentOf(const QString& member)
+{
+	// Eight that are told apart on a dark panel and on a light one. The owner has the first, and the guests
+	// the next in the order they came.
+	static const char* const accents[] = {"#4f9dff", "#ff8a3d", "#3fc46f", "#e05cd8", "#e6b422", "#2fc4c0", "#ff5c7a", "#9d85ff"};
+	static const QRegularExpression digits("(\\d+)$");
+	const auto number = digits.match(member);
+	const uint index = number.hasMatch() ? number.captured(1).toUInt() : (member.isEmpty() || member == "owner" ? 0 : qHash(member, 7));
+	return QColor(accents[index % 8]);
+}
+
+QString AideChatView::bubble(const QPalette& colors, const QColor& accent, bool cogent, bool mine,
+	const QString& name, const QString& text, const QString& note)
+{
+	const QColor base = colors.color(QPalette::Base);
+	const QString words = QString("<b>%1</b><br>%2%3").arg(name.toHtmlEscaped(), text.toHtmlEscaped().replace("\n", "<br>"), note);
+	// A person's is filled with their colour. Their cogent's has the panel's own shade, inside a frame of
+	// that colour: a table of the colour around a table of the shade.
+	const QString said = !cogent
+		? QString("<td bgcolor=\"%1\">%2</td>").arg(mixed(base, accent, 0.45).name(), words)
+		: QString("<td bgcolor=\"%1\"><table width=\"100%\" cellspacing=\"0\" cellpadding=\"6\"><tr><td bgcolor=\"%2\">%3</td></tr></table></td>")
+			.arg(accent.name(), mixed(base, accent, 0.08).name(), words);
+	const QString space = "<td width=\"15%\"></td>";
+	return QString("<table width=\"100%\" cellspacing=\"0\" cellpadding=\"%1\"><tr>%2%3</tr></table>")
+		.arg(cogent ? "2" : "7", mine ? space : said, mine ? said : space);
+}
+
+void AideChatView::setAccent(const QColor& accent)
+{
+	if (accent == m_accent) { return; }
+	m_accent = accent;
+	draw();
+}
+
+AideChatView::AideChatView(AideSurface* surface, bool window) :
 	m_aide(surface->aide()),
 	m_messages(new QTextBrowser(this)),
 	m_input(new QLineEdit(this)),
@@ -99,9 +135,10 @@ AideChatView::AideChatView(AideSurface* surface) :
 	connect(m_aide, &Aide::connectionChanged, this, &AideChatView::drawStatus);
 	draw();
 
-	QMdiSubWindow* window = getGUI()->mainWindow()->addWindowedWidget(this);
-	window->setAttribute(Qt::WA_DeleteOnClose, false);
-	window->resize(360, 420);
+	if (!window) { return; }
+	QMdiSubWindow* own = getGUI()->mainWindow()->addWindowedWidget(this);
+	own->setAttribute(Qt::WA_DeleteOnClose, false);
+	own->resize(360, 420);
 	// Hidden until the user opens it from the View menu or the toolbar.
 	parentWidget()->hide();
 }
@@ -113,7 +150,9 @@ void AideChatView::draw()
 	// Told apart at a glance: the user's messages on the right, in the colour of a selection, and the
 	// cogent's on the left, a shade off the panel's own. Both are taken from the theme LMMS wears.
 	const QPalette colors = m_messages->palette();
-	const auto paragraph = [&colors](bool user, const QString& text, const QString& note = {}) {
+	const auto paragraph = [&colors, this](bool user, const QString& text, const QString& note = {}) {
+		// In a session's window: the colour this user and their cogent have in the session's chat.
+		if (m_accent.isValid()) { return bubble(colors, m_accent, !user, user, user ? tr("You") : tr("Your cogent"), text, note); }
 		const QColor back = mixed(colors.color(QPalette::Base),
 			colors.color(user ? QPalette::Highlight : QPalette::Text), user ? 0.4 : 0.1);
 		const QString said = QString("<td bgcolor=\"%1\"><b>%2</b><br>%3%4</td>").arg(back.name(),

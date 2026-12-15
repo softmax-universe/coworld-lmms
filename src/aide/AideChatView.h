@@ -26,6 +26,7 @@
 #define LMMS_GUI_AIDE_CHAT_VIEW_H
 
 #include <QString>
+#include <QColor>
 #include <QWidget>
 
 class QLabel;
@@ -54,7 +55,17 @@ class AideChatView : public QWidget
 {
 	Q_OBJECT
 public:
-	explicit AideChatView(AideSurface* surface);
+	//! With `window` it is a window of its own in LMMS. Without, a panel for another window to hold.
+	explicit AideChatView(AideSurface* surface, bool window = true);
+	//! The colour this user and their cogent have, as in a session's chat: the user's messages are filled
+	//! with it and the cogent's are framed in it. Without one, the theme's own colours.
+	void setAccent(const QColor& accent);
+	//! A person's message filled with their colour, or their cogent's framed in it: one row of a chat, as
+	//! rich text. `mine` puts it on the right. `text` and `name` are plain text, `note` is rich text.
+	static QString bubble(const QPalette& colors, const QColor& accent, bool cogent, bool mine,
+		const QString& name, const QString& text, const QString& note = {});
+	//! The colour of a member of a session, the same in every copy: `owner`, `guest1`, `guest2`...
+	static QColor accentOf(const QString& member);
 
 private:
 	void draw();
@@ -68,6 +79,7 @@ private:
 	QLineEdit* m_input;
 	QLabel* m_status;
 	QPushButton* m_stop;
+	QColor m_accent;
 	//! The thread as it was last drawn.
 	QString m_drawn;
 	//! Where the reader is in it: at the end, or at a place of their own.
