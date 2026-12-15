@@ -189,20 +189,56 @@ the session private. About six seconds. With `SESSION_TEST_PICTURES=DIR` it
 saves a picture of each window.
 
 `tests/aide/session-try.py BUILD_DIR` is for a person to try it by hand: it starts a relay and two copies of
-LMMS, Ana and Ben, each with settings and a projects folder of its own. Ana has your own cogent. Ben has none,
-unless `BEN_SOFTMAX_TOKEN` is the credential of a second account (a test user), and then he has that account's
-cogent in its workspace. Two copies must not share an account.
+LMMS, Ana and Ben, each with settings and a projects folder of its own. Ana has your own cogent. Ben has none;
+with `--test-cogent` he has a real cogent in a test workspace (below), and with `--test-cogents` Ana has one
+too and your own cogent is left alone. `BEN_SOFTMAX_TOKEN` gives Ben the cogent of another Softmax account
+instead. Two copies must not share an account.
 
-All of these stop what they started, however they end (also at Ctrl-C or a kill): the relay, every copy of
-LMMS and the test cogents. Their temporary folder is removed, except after a failure, when its path is
-printed, or with `SESSION_TEST_KEEP=1` (`--keep` for `session-try.py`). The cogents of `session-cogents.mjs`
-are test peers inside the test's own process, so nothing of theirs outlives it. Nothing here creates a
-workspace on Softmax or leaves one behind; what a real cogent wrote into its own workspace stays there.
+`tests/aide/session-live.py BUILD_DIR [PICTURES_DIR]` is the session with real cogents and nobody at the
+windows: two test workspaces, a relay, and two copies of LMMS drawn on no screen. Ana makes her session public
+and Ben joins from his list. Ana asks her cogent, in her own chat with it, to say in the session's chat what
+it will try and to add a bass line; Ben asks his to answer there and set the tempo. Each ask is done when its
+check holds in the other person's copy. It saves a picture of each window on each chat tab. Real models
+answer, so it takes minutes and can fail because a cogent did something else: it is a trial to look at, not
+a check to gate on.
+
+### Test workspaces
+
+`tests/aide/test-workspace.py` makes a cogent workspace that belongs to no Softmax account and lasts as long
+as it runs. It is Softmax's own workspace-image test (metta, `packages/softmax-ide/tests/system/workspace-image.py`)
+made to stay: the workspace image in a Docker container with a volume of its own, and Softmax's relay code in
+the script's process on a loopback port, with a cache container of its own. When the cogent is there it prints
+the relay's address, the workspace's id and a token made up for the run, and a copy of LMMS connects with
+`AIDE_RELAY_URL`, `AIDE_WORKSPACE_ID` and `SOFTMAX_TOKEN` set to those. Nothing of softmax.com is asked.
+`tests/aide/workspaces.py` starts and stops these for the two scripts above. It needs:
+
+- Docker, and the workspace image: `aide-harness-v4:canary-local` unless `TEST_WORKSPACE_IMAGE` names another.
+- A metta checkout with its Python set up, at `METTA` or beside this repository, for `observatory_api`.
+- The token broker's `user/ide-testing`, the dedicated test key the cogent's model is paid from.
+
+**Teardown.** When it ends (Ctrl-C, a kill, or the script that started it ending) it removes the workspace's
+container and volume, and with the volume all the cogent wrote, then the cache's container and the bootstrap
+file. Everything it makes in Docker carries the label `softmax.lmms-test-workspace`, and
+
+```sh
+python3 tests/aide/test-workspace.py --sweep
+```
+
+removes whatever carries that label: what a run that was killed outright (`kill -9`, a crash of the machine)
+left behind. That needs only Docker.
+
+All the session scripts stop what they started, however they end (also at Ctrl-C or a kill): the relay, every
+copy of LMMS, the test cogents and the test workspaces. Their temporary folder is removed, except after a
+failure, when its path is printed, or with `SESSION_TEST_KEEP=1` (`--keep` for `session-try.py`). The cogents
+of `session-cogents.mjs` are test peers inside the test's own process, so nothing of theirs outlives it.
+Nothing here creates a workspace on Softmax or leaves one behind.
 
 ```sh
 ctest --test-dir build/tests --output-on-failure -R AideSession
 tests/aide/session-pair.py build
 node tests/aide/session-cogents.mjs build
+tests/aide/session-try.py build --test-cogent      # two windows to try by hand
+tests/aide/session-live.py build ~/Pictures/lmms-session   # two real cogents, with pictures
 ```
 
 ## Known limits
