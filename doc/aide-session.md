@@ -265,7 +265,7 @@ the relay's address, the workspace's id and a token made up for the run, and a c
 `AIDE_RELAY_URL`, `AIDE_WORKSPACE_ID` and `SOFTMAX_TOKEN` set to those. Nothing of softmax.com is asked.
 `tests/aide/workspaces.py` starts and stops these for the two scripts above. It needs:
 
-- Docker, and the workspace image: `aide-harness-v4:canary-local` unless `TEST_WORKSPACE_IMAGE` names another.
+- Docker, and the workspace image: `aide-harness:main-local` unless `TEST_WORKSPACE_IMAGE` names another.
 - A metta checkout with its Python set up, at `METTA` or beside this repository, for `observatory_api`.
 - The token broker's `user/ide-testing`, the dedicated test key the cogent's model is paid from.
 

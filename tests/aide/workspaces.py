@@ -3,7 +3,7 @@
 `start(log)` gives the process and what a copy of LMMS needs in its environment to connect to that
 cogent; `stop(processes)` ends them, and each then removes its container, volume and cache. It needs a
 metta checkout with its Python set up (METTA, or `metta` beside this repository), Docker, the workspace
-image (TEST_WORKSPACE_IMAGE, or aide-harness-v4:canary-local) and the token broker's `user/ide-testing`.
+image (TEST_WORKSPACE_IMAGE, or aide-harness:main-local) and the token broker's `user/ide-testing`.
 """
 import json
 import os

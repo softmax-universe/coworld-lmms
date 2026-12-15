@@ -10,8 +10,9 @@ It is Softmax's own workspace-image test (metta, packages/softmax-ide/tests/syst
 stay: the workspace image in a Docker container with a volume of its own, and Softmax's relay code in this
 process, on a loopback port, with a cache container of its own. So it runs under the Python of a metta checkout
 (for `observatory_api`), and needs OPENROUTER_API_KEY, the dedicated test key of `user/ide-testing`, which the
-cogent's model is paid from. IMAGE is `aide-harness-v4:canary-local` unless named (build it from
-aide-harness-v4: `docker build --platform linux/amd64 -f image/Dockerfile -t aide-harness-v4:canary-local .`).
+cogent's model is paid from. IMAGE is `aide-harness:main-local` unless named: the harness every workspace
+follows (build it from aide-harness: `docker build -f image/Dockerfile -t aide-harness:main-local .`). Build it for
+this machine's own processor: the image's sandbox does not start under emulation. aide-harness-v4 works too.
 
 When the cogent is there it prints one line,
 
@@ -81,7 +82,7 @@ def note(text: str) -> None:
 
 async def main() -> None:
     named = [arg for arg in sys.argv[1:] if not arg.startswith("-")]
-    image = named[0] if named else "aide-harness-v4:canary-local"
+    image = named[0] if named else "aide-harness:main-local"
     key = os.environ.get("OPENROUTER_API_KEY")
     assert key, "OPENROUTER_API_KEY, the test key of user/ide-testing, is required: see this file's first lines"
     workspace_id = uuid4()
