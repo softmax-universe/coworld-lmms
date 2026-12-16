@@ -25,6 +25,8 @@
 
 #include <QDomElement>
 #include <QFileInfo>
+#include <QStringList>
+#include <QVariant>
 
 #include "TripleOscillator.h"
 #include "AudioEngine.h"

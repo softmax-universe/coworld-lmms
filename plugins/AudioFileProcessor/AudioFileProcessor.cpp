@@ -35,6 +35,8 @@
 #include "plugin_export.h"
 
 #include <QDomElement>
+#include <QStringList>
+#include <QVariant>
 
 
 namespace lmms
