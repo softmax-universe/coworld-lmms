@@ -477,8 +477,13 @@ QJsonArray describeMenus()
 		for (const QAction* item : title->menu()->actions())
 		{
 			if (item->isSeparator() || !item->isVisible()) { continue; }
-			QJsonObject described{{"item", aide::plainText(item->text())}};
-			if (!item->shortcut().isEmpty()) { described.insert("keys", item->shortcut().toString()); }
+			// View uses a tab-delimited shortcut in the label instead of QAction::shortcut.
+			const QString label = item->text();
+			QJsonObject described{{"item", aide::plainText(label.section('\t', 0, 0))}, {"enabled", item->isEnabled()}};
+			if (item->isCheckable()) { described.insert("checked", item->isChecked()); }
+			if (!item->statusTip().isEmpty()) { described.insert("tip", item->statusTip()); }
+			const auto keys = item->shortcut().isEmpty() ? label.section('\t', 1) : item->shortcut().toString();
+			if (!keys.isEmpty()) { described.insert("keys", keys); }
 			if (item->menu())
 			{
 				QJsonArray under;
@@ -747,7 +752,7 @@ void registerAidePointing(AideSurface& surface)
 
 	surface.addSensor("interface",
 		"What LMMS's window is made of besides the project: the tools of each window's toolbar, by the names on "
-		"them, with which are `chosen`, and LMMS's menus with their items and keys. These are the names `point_at` "
+		"them, with which are `chosen`, and LMMS's menus with shortcuts, enabled states and checked toggles. These are the names `point_at` "
 		"takes for a `tool` and a `menu`, and what the `view` sensor calls a tool the user has in hand. Pull it "
 		"when the user asks where something is or what a tool does.",
 		{},

@@ -23,6 +23,8 @@
  */
 
 #include "AideDescribe.h"
+#include <QJsonDocument>
+#include <QCryptographicHash>
 
 #include <QDir>
 #include <QDirIterator>
@@ -163,6 +165,14 @@ QJsonObject describeControl(AutomatableModel* model, const QObject* owner)
 		control.insert("value", value != 0);
 		return control;
 	}
+	const auto names = model->property("optionNames").toStringList();
+	if (!names.isEmpty())
+	{
+		control.insert("type", "option");
+		control.insert("value", static_cast<int>(value));
+		control.insert("options", QJsonArray::fromStringList(names));
+		return control;
+	}
 	if (auto* list = dynamic_cast<ComboBoxModel*>(model))
 	{
 		QJsonArray options;
@@ -223,6 +233,9 @@ QJsonObject describeClip(Clip* clip, AideDetail detail, const AideRange& range)
 	{
 		described.insert("kind", "sample");
 		described.insert("file", sample->sampleFile());
+		described.insert("reversed", sample->sample().reversed());
+		described.insert("sample_rate", sample->sample().sampleRate());
+		described.insert("frames", static_cast<qint64>(sample->sample().sampleSize()));
 	}
 	else if (auto* pattern = dynamic_cast<PatternClip*>(clip))
 	{
@@ -256,7 +269,7 @@ QJsonObject describeClip(Clip* clip, AideDetail detail, const AideRange& range)
 QJsonObject describeEffect(Effect* effect, AideDetail detail)
 {
 	QJsonObject described{{"id", idOf(effect)}, {"plugin", effect->descriptor()->name},
-		{"name", effect->displayName()}, {"enabled", effect->isEnabled()}};
+		{"name", effect->displayName()}, {"enabled", effect->isEnabled()}, {"wet", effect->wetLevel()}};
 	if (detail < AideDetail::NoControls) { described.insert("controls", describeControls(effect)); }
 	return described;
 }
@@ -294,18 +307,45 @@ QJsonObject describeTrack(Track* track, AideDetail detail, const AideRange& song
 		described.insert("mixer_channel", instrument->mixerChannelModel()->value());
 		if (detail < AideDetail::Outline)
 		{
-			described.insert("effects", describeEffects(instrument->audioBusHandle()->effects(), detail));
+			auto* chain = instrument->audioBusHandle()->effects();
+			described.insert("effects_enabled", describeControl(&chain->enabledModel()));
+			described.insert("effects", describeEffects(chain, detail));
 		}
 	}
 	else if (auto* sample = dynamic_cast<SampleTrack*>(track))
 	{
 		described.insert("mixer_channel", sample->mixerChannelModel()->value());
+		if (detail < AideDetail::Outline)
+		{
+			auto* chain = sample->audioBusHandle()->effects();
+			described.insert("effects_enabled", describeControl(&chain->enabledModel()));
+			described.insert("effects", describeEffects(chain, detail));
+		}
 	}
 	else if (auto* pattern = dynamic_cast<PatternTrack*>(track))
 	{
 		described.insert("pattern", pattern->patternIndex());
 	}
-	if (detail < AideDetail::NoControls) { described.insert("controls", describeControls(track)); }
+	if (detail < AideDetail::NoControls)
+	{
+		QJsonArray controls = describeControls(track);
+		// An instrument is not a child of its track, so its own knobs (a TripleOscillator's waves, tuning and
+		// modulation) are not found under it: they are added here, named from the instrument.
+		auto* instrumentTrack = dynamic_cast<InstrumentTrack*>(track);
+		Instrument* instrument = instrumentTrack ? instrumentTrack->instrument() : nullptr;
+		bool underTrack = false;
+		for (const QObject* each = instrument; each && !underTrack; each = each->parent()) { underTrack = each == track; }
+		if (instrument && !underTrack)
+		{
+			for (const QJsonValue each : describeControls(instrument))
+			{
+				QJsonObject control = each.toObject();
+				control.insert("name", "Instrument > " + control.value("name").toString());
+				controls.append(control);
+			}
+		}
+		described.insert("controls", controls);
+	}
 	if (detail < AideDetail::Outline)
 	{
 		QJsonArray clips;
@@ -342,7 +382,11 @@ QJsonObject describeMixerChannel(int index, AideDetail detail)
 			{"amount", describeControl(route->amount())}});
 	}
 	described.insert("sends", sends);
-	if (detail < AideDetail::Outline) { described.insert("effects", describeEffects(&channel->m_fxChain, detail)); }
+	if (detail < AideDetail::Outline)
+	{
+		described.insert("effects_enabled", describeControl(&channel->m_fxChain.enabledModel()));
+		described.insert("effects", describeEffects(&channel->m_fxChain, detail));
+	}
 	else { described.insert("effect_count", static_cast<int>(channel->m_fxChain.effects().size())); }
 	return described;
 }
@@ -498,6 +542,57 @@ QJsonValue describeProjectPart(const QJsonObject& args, QString& error)
 	return described;
 }
 
+// Use the same keys as EffectSelectDialog. Resolve only enumerated keys, never
+// plugin paths or attributes supplied by a remote caller.
+QList<EffectKey> effectKeys()
+{
+	QList<EffectKey> keys;
+	for (auto* plugin : getPluginFactory()->descriptors(Plugin::Type::Effect))
+	{
+		if (plugin->subPluginFeatures) { plugin->subPluginFeatures->listSubPluginKeys(plugin, keys); }
+		else { keys.append(EffectKey(plugin, plugin->name)); }
+	}
+	return keys;
+}
+
+QString effectId(const EffectKey& key)
+{
+	if (!key.desc->subPluginFeatures) { return key.desc->name; }
+	QJsonObject attributes;
+	for (auto i = key.attributes.begin(); i != key.attributes.end(); ++i) { attributes.insert(i.key(), i.value()); }
+	const auto bytes = QJsonDocument(attributes).toJson(QJsonDocument::Compact);
+	return QString(key.desc->name) + ":" + QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+}
+
+QJsonObject searchLibrary(const QString& kind, const QString& query, int offset, int limit)
+{
+	QJsonArray matches;
+	int total = 0;
+	const auto offer = [&](const QString& label, const QJsonValue& item) {
+		if (!label.contains(query, Qt::CaseInsensitive)) { return; }
+		if (total++ >= offset && matches.size() < limit) { matches.append(item); }
+	};
+	if (kind == "effects")
+	{
+		for (const auto& key : effectKeys())
+		{
+			const QString name = key.desc->subPluginFeatures ? key.displayName() : QString(key.desc->displayName);
+			offer(name + " " + key.desc->name, QJsonObject{{"name", name}, {"host", key.desc->name}, {"plugin", effectId(key)}});
+		}
+	}
+	else
+	{
+		const auto entries = describeLibrary().value(kind).toArray();
+		for (const auto& entry : entries)
+		{
+			const auto plugin = entry.toObject();
+			offer(entry.isString() ? entry.toString() : plugin.value("name").toString() + " " +
+				plugin.value("plugin").toString() + " " + plugin.value("description").toString(), entry);
+		}
+	}
+	return {{"matches", matches}, {"total", total}, {"offset", offset}};
+}
+
 QJsonObject describeLibrary()
 {
 	QJsonArray instruments, effects;
@@ -508,8 +603,7 @@ QJsonObject describeLibrary()
 	}
 	for (const Plugin::Descriptor* plugin : getPluginFactory()->descriptors(Plugin::Type::Effect))
 	{
-		// LADSPA, LV2 and VST effects are found through their host plugin, whose
-		// own key names one of them: not offered until an actuator can name it.
+		// Keep the subscription compact. Hosted effects are available by pull.
 		if (plugin->subPluginFeatures) { continue; }
 		effects.append(QJsonObject{{"plugin", plugin->name}, {"name", plugin->displayName},
 			{"description", plugin->description}});

@@ -35,6 +35,8 @@
 #include "plugin_export.h"
 
 #include <QDomElement>
+#include <QStringList>
+#include <QVariant>
 
 
 namespace lmms
@@ -81,6 +83,7 @@ AudioFileProcessor::AudioFileProcessor( InstrumentTrack * _instrument_track ) :
 	m_nextPlayStartPoint( 0 ),
 	m_nextPlayBackwards( false )
 {
+	m_loopModel.setProperty("optionNames", QStringList{"Off", "On", "Ping-pong"});
 	connect( &m_reverseModel, SIGNAL( dataChanged() ),
 				this, SLOT( reverseModelChanged() ), Qt::DirectConnection );
 	connect( &m_ampModel, SIGNAL( dataChanged() ),
