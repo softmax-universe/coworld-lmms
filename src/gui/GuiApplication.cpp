@@ -35,6 +35,7 @@
 #ifdef LMMS_HAVE_AIDE
 #include "AideChatView.h"
 #include "AideSurface.h"
+#include "AideWorkshop.h"
 #endif
 #include "MixerView.h"
 #include "MainWindow.h"
@@ -205,9 +206,10 @@ GuiApplication::GuiApplication()
 		registerAideSensors(*surface);
 		registerAideView(*surface);
 		registerAideActuators(*surface);
+		if (const auto workshop = aideWorkshopOfThisBuild()) { registerAideWorkshop(*surface, *workshop); }
 		m_aideChatView = new AideChatView(surface);
 		connect(m_aideChatView, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
-		surface->start();
+		m_aideSurface = surface;
 	}
 #endif
 
@@ -232,6 +234,16 @@ void GuiApplication::displayInitProgress(const QString &msg)
 	m_loadingProgressLabel->repaint();
 	qApp->processEvents();
 }
+
+void GuiApplication::connectCogent()
+{
+#ifdef LMMS_HAVE_AIDE
+	if (m_aideSurface) { m_aideSurface->start(); }
+#endif
+}
+
+
+
 
 void GuiApplication::childDestroyed(QObject *obj)
 {

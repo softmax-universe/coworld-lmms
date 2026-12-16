@@ -260,6 +260,8 @@ public:
 	void createNewProject();
 	void createNewProjectFromTemplate( const QString & templ );
 	void loadProject( const QString & filename );
+	//! Loads the project in `contents` as the unsaved state of the project file `fileName`, or of none.
+	void loadUnsavedProject(const QString& contents, const QString& fileName);
 	bool guiSaveProject();
 	bool guiSaveProjectAs(const QString & filename);
 	bool saveProjectFile(const QString & filename, bool withResources = false);
@@ -429,6 +431,8 @@ private:
 	int m_nLoadingTrack;
 
 	QString m_fileName;
+	//! True while `loadUnsavedProject` loads: the file it reads is not one the user opened.
+	bool m_loadingUnsaved = false;
 	QString m_oldFileName;
 	bool m_modified;
 	bool m_loadOnLaunch;

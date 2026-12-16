@@ -1023,6 +1023,19 @@ void Song::createNewProjectFromTemplate( const QString & templ )
 
 
 
+void Song::loadUnsavedProject(const QString& contents, const QString& fileName)
+{
+	m_loadingUnsaved = true;
+	loadProject(contents);
+	m_loadingUnsaved = false;
+	m_oldFileName = fileName;
+	setProjectFileName(fileName);
+	setModified(true);
+}
+
+
+
+
 // load given song
 void Song::loadProject( const QString & fileName )
 {
@@ -1196,7 +1209,7 @@ void Song::loadProject( const QString & fileName )
 
 	Engine::audioEngine()->doneChangeInModel();
 
-	ConfigManager::inst()->addRecentlyOpenedProject( fileName );
+	if (!m_loadingUnsaved) { ConfigManager::inst()->addRecentlyOpenedProject(fileName); }
 
 	Engine::projectJournal()->setJournalling( true );
 

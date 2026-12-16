@@ -33,6 +33,7 @@ Sign-in is the SDK's: LMMS uses the credential that `softmax login` saved in `~/
 | Variable | Meaning |
 | --- | --- |
 | `LMMS_AIDE=0` | Do not connect. |
+| `LMMS_AIDE_WORKSHOP=0` | Do not let the cogent change LMMS's own source. See [Changing LMMS itself](#changing-lmms-itself). |
 | `AIDE_COWORLD`, `AIDE_LEAGUE` | The Softmax coworld, and the league in it, that this copy of LMMS is a client of. They are sent as `hello.coworld`. Without them LMMS says it is no coworld. |
 | `SOFTMAX_TOKEN`, `SOFTMAX_API_URL` | The SDK's: another credential, another Softmax server. |
 | `AIDE_WORKSPACE_ID` | The SDK's: a workspace to connect to without looking one up. |
@@ -61,6 +62,7 @@ behind it, or the SDK's test peer, which is both in one process and which the te
 | `src/aide/AideActuators.cpp` | Registers the actuators. |
 | `src/aide/AideMotion.cpp` | What the cogent does over time: `sweep_control` and `play_notes`. |
 | `src/aide/AidePoint.cpp` | What the cogent shows the user: `show`, `point_at` and the mark it draws, and the `interface` sensor. |
+| `src/aide/AideWorkshop.{h,cpp}` | The `workshop` sensor and `change_app` and `restart_app`: the cogent changes LMMS's own source, and LMMS builds it. |
 | `src/aide/AideDescribe.{h,cpp}` | The project as JSON. |
 | `src/aide/AideChatView.{h,cpp}` | The chat window. It draws the chat the SDK keeps. |
 
@@ -222,6 +224,7 @@ base64 makes four bytes of three.
 | Project | `undo`, `redo`, `save_project`, `new_project`, `open_project` |
 | For the user to hear | `sweep_control`, `play_notes` |
 | For the user to see | `show`, `point_at`, `stop_pointing` (only with LMMS's window) |
+| LMMS itself | `change_app`, `restart_app` (only in a copy that runs from the folder it was built in) |
 
 Each is registered with a description and a JSON Schema of its arguments: `required` says which must be given,
 and a numeric one has `minimum`, `maximum` and `multipleOf` where it has them. An actuator answers with what it
@@ -274,6 +277,53 @@ while another window lies over it, and goes when its time is up. A second mark r
 first unless it says `with_the_others`; `stop_pointing` takes all away. Where the menus are in the system's menu
 bar, as on macOS, a menu cannot be marked: the actuator is refused as `failed` and says to tell the way in words.
 
+### Changing LMMS itself
+
+A copy of LMMS that runs from the folder it was built in lets the cogent change LMMS: add a sensor or an
+actuator, fix what one reports, or anything else in the source. It is offered when the source the copy was
+built from is still a git checkout, and `LMMS_AIDE_WORKSHOP=0` turns it off. An installed copy does not offer
+it.
+
+The `workshop` sensor says where the source is from and what was changed here:
+
+| Field | What it is |
+| --- | --- |
+| `repository`, `published` | The checkout's `origin`, and the newest commit of the checkout that `origin` has. A cogent clones that. |
+| `changes` | The commits made here since `published`, the oldest first, each with its `summary` and whether this copy runs it yet (`running`). This is the changelog. |
+| `running`, `built`, `restart_waits` | The commit this copy was started on, the one that is built now, and whether they differ. |
+| `job` | The change that is worked on, with its `step`: `applying`, `building`, `testing`, `committing` or `restoring`. |
+| `failed` | The last three changes that were not taken: the step each failed `at`, and that step's `output` from its first error on. |
+
+Pulled with `{"path": PATH}` it is one file of the source as it is in the checkout, or the names in one
+folder. Pulled with `{"unpublished": true}` it is the patch from `published` to `built`, so that a clone of
+`published` plus that patch is the source here.
+
+`change_app` takes `{patch, summary}`: a unified diff with paths from the root of the repository, and one line
+that says what the change is for. It answers at once. LMMS then:
+
+1. applies the patch to the checkout (`git apply`, which takes all of it or none);
+2. builds, with the build folder's own `cmake --build`;
+3. runs `AideSurfaceTest`, `AideViewTest` and `AideWorkshopTest` side by side;
+4. commits the change with the summary as its subject, on a branch named `cogent/<date>-<time>` that it makes
+   from where the checkout was unless the checkout is on a `cogent/` branch already.
+
+A change that fails at any step is taken out of the source again and the build is made again without it, so
+what is built is always what is committed. A change is refused outright while another is worked on (`busy`),
+and while the user has changes staged for a commit of their own (`failed`): the commit is the cogent's change
+and nothing else. What the user has changed and not staged stays as it is.
+
+What is built waits. The copy that runs goes on as it was, so several changes can be built one after another,
+and one restart takes them all. `restart_app` leaves for what is built: LMMS writes the project to its working
+folder if it has changes that are not on disk, starts the new copy with the arguments it was started with
+itself, and ends. The new copy opens that project under its own file name, still unsaved if it was, opens the
+chat window again if it was open, and connects. Its registration is the new one. The undo history does not
+come back, and ids are new. The user gets the same by quitting LMMS and starting it again.
+
+Nothing is pushed anywhere. The commits are in the user's checkout for them to look at, push or drop.
+
+LMMS builds itself in the folder it runs from. The linker writes a new file in place of the program and each
+plugin it builds, so the copy that runs keeps the ones it opened.
+
 ### Chat
 
 The chat is one thread, which the cogent chooses and the SDK keeps: the thread's messages in order, the messages
@@ -284,7 +334,8 @@ button that cancels the work. When the cogent's newest message asks something, t
 
 ## Tests
 
-`tests/src/aide/AideSurfaceTest.cpp` and `tests/src/aide/AideViewTest.cpp` are in LMMS's own suite. Each connects
+`tests/src/aide/AideSurfaceTest.cpp`, `tests/src/aide/AideViewTest.cpp` and `tests/src/aide/AideWorkshopTest.cpp`
+are in LMMS's own suite. Each connects
 LMMS to a cogent that lives in the test process (`tests/src/aide/AideTestCogent.h`: a WebSocket server on a
 loopback port that binds LMMS, answers its `hello` and its chat, and acts, pulls and subscribes as a test tells
 it to). So they see what a cogent sees, over the SDK's real connection, and need nothing else.
@@ -418,6 +469,11 @@ stand-in that pulls the project when the user writes, LMMS connected, the first 
 set.
 
 ## Known limits
+
+- A copy the cogent restarts into is not watched: if it does not start, nothing starts the old one again. The
+  tests that a change must pass start LMMS's whole window, which is the check there is.
+- `AideWorkshopTest` works on a small checkout of its own, with scripts in place of the build. LMMS's own
+  source built and restarted by the workshop is not a test that CTest runs.
 
 - Undoing a change to a control that an automation clip moves gives the control a new id, and LMMS cannot redo
   that change. LMMS's own undo does this; the next `project` push has the new id.

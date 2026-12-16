@@ -198,6 +198,8 @@ private slots:
 		QCOMPARE(Engine::audioEngine()->audioDevName(), AudioDummy::name());
 		Engine::getSong()->createNewProject();
 		Engine::projectJournal()->setJournalling(true);
+		// As main() does, once the first project is there.
+		getGUI()->connectCogent();
 		QVERIFY(m_cogent->greeted());
 
 		const QJsonObject track = actuate("add_track", {{"type", "instrument"}, {"name", "Bass"}});

@@ -15,7 +15,7 @@ set(LMMS_TESTS
 )
 
 if(LMMS_HAVE_AIDE)
-	list(APPEND LMMS_TESTS src/aide/AideSurfaceTest.cpp src/aide/AideViewTest.cpp)
+	list(APPEND LMMS_TESTS src/aide/AideSurfaceTest.cpp src/aide/AideViewTest.cpp src/aide/AideWorkshopTest.cpp)
 endif()
 
 foreach(LMMS_TEST_SRC IN LISTS LMMS_TESTS)

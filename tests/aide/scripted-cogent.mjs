@@ -106,6 +106,8 @@ writeFileSync(join(home, 'lmmsrc.xml'), `<?xml version="1.0"?>
 const env = {
   ...process.env, AIDE_RELAY_URL: `http://127.0.0.1:${peer.port}`, AIDE_WORKSPACE_ID: WORKSPACE, SOFTMAX_TOKEN: testCredential,
   SOFTMAX_API_URL: 'http://127.0.0.1:1', AIDE_COWORLD: 'cow_lmms', AIDE_LEAGUE: 'league_test', LMMS_AIDE: '1',
+  // The source this copy was built from is not this script's to change.
+  LMMS_AIDE_WORKSHOP: '0',
 }
 const program = spawn(lmms, ['--config', join(home, 'lmmsrc.xml')], { env, stdio: ['ignore', 'ignore', 'pipe'] })
 let errors = ''
