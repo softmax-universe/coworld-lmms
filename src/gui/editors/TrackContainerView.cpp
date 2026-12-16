@@ -25,6 +25,7 @@
 #include "TrackContainerView.h"
 
 
+#include <QCoreApplication>
 #include <QLayout>
 #include <QScrollBar>
 #include <QWheelEvent>
@@ -369,6 +370,9 @@ void TrackContainerView::setMaxTrackHeadWidth(int maxWidth)
 
 void TrackContainerView::clearAllTracks()
 {
+	// The row of a track that was only just added is still to be made, by a queued call. Make it now, so that it
+	// goes with its track here: made later, it would be the row of a track that is about to be deleted.
+	QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
 	while( !m_trackViews.empty() )
 	{
 		TrackView * tv = m_trackViews.takeLast();
