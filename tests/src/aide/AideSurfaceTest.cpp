@@ -470,6 +470,14 @@ private slots:
 		QVERIFY(!counted.value("clips").toArray().at(0).toObject().contains("notes"));
 		QCOMPARE(counted.value("clips").toArray().at(0).toObject().value("note_count").toInt(), 3);
 		QVERIFY(counted.contains("controls"));
+		// The instrument's own knobs are among the track's controls, and can be set by their id.
+		qint64 waveShape = 0;
+		for (const QJsonValue each : counted.value("controls").toArray())
+		{
+			if (each.toObject().value("name") == "Instrument > Osc 1 wave shape") { waveShape = static_cast<qint64>(each.toObject().value("id").toDouble()); }
+		}
+		QVERIFY2(waveShape != 0, "The TripleOscillator's Osc 1 wave shape is not among the track's controls.");
+		QCOMPARE(actuate("set_control", {{"id", waveShape}, {"value", 2}}).value("value").toInt(), 2);
 		QVERIFY(!pulled("project", {{"track", made.value("track")}, {"detail", "no_controls"}}).contains("controls"));
 	}
 

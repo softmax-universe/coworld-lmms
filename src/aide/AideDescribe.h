@@ -25,6 +25,7 @@
 #ifndef LMMS_AIDE_DESCRIBE_H
 #define LMMS_AIDE_DESCRIBE_H
 
+#include "Plugin.h"
 #include <QJsonArray>
 #include <QJsonObject>
 
@@ -98,6 +99,10 @@ bool rangeOfBars(const QJsonValue& bars, AideRange& range, QString& error);
 QJsonValue describeProjectPart(const QJsonObject& args, QString& error);
 //! The instruments, effects, samples and presets this copy of LMMS has.
 QJsonObject describeLibrary();
+using EffectKey = Plugin::Descriptor::SubPluginFeatures::Key;
+QList<EffectKey> effectKeys();
+QString effectId(const EffectKey& key);
+QJsonObject searchLibrary(const QString& kind, const QString& query, int offset, int limit);
 //! Any journalling object, as much as says what it is: for the user's actions.
 QJsonObject describeObject(JournallingObject* object);
 /*! What the user has in front of them: the open windows, the front one

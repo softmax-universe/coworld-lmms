@@ -131,10 +131,10 @@ sensors and actuators together.
 | `transport` | state, 250 ms | | Playing or not, mode, position in ticks. It changes on start, stop and jump, and all the time while playing. |
 | `user_action` | events, 250 ms | | The user's edits as `{change, object, before}`. An object the user is still changing, such as a knob they hold or a clip they drag, is told again each time it has changed. |
 | `levels` | state, 250 ms | | Peak level of each mixer channel. It changes only while the project plays. |
-| `library` | state, 1000 ms | | Instrument and effect plugins, and the samples and presets that came with LMMS. It does not change while LMMS runs. |
+| `library` | state, 1000 ms | yes | Instrument and effect plugins, and the samples and presets that came with LMMS. It does not change while LMMS runs. |
 | `view` | state, 250 ms | | What the user has in front of them: the open windows with the front one first, what each open editor shows and which tools are in hand, what lies under the pointer, and the last things the user clicked, pointed at or opened. |
-| `interface` | | yes | The tools of each window's toolbar by the names on them, and LMMS's menus with their items and keys. Argument `window` for one window's tools. |
-| `audio` | | yes | Some bars of one mixer channel, or of the master, rendered off-line: Ogg Vorbis (or WAV) as base64, with the peak and RMS level of each side. Arguments `mixer_channel`, `bars`, `format`, `bitrate`. At most 60 seconds and 700,000 bytes. |
+| `interface` | | yes | The tools of each window's toolbar by the names on them, and LMMS's menus with keys, enabled states, checked toggles and available status tips. Argument `window` for one window's tools. |
+| `audio` | | yes | Some bars of one mixer channel, or of the master, rendered off-line: Ogg Vorbis (or WAV) as base64, with the peak and RMS level of each side. Arguments `mixer_channel`, `bars`, `format`, `bitrate`, `analysis_only`. Pass `sample` alone or with `analysis_only` for a factory preview. At most 60 seconds and 700,000 bytes. |
 
 | `session` | state, 250 ms | | Who works on the song: `mode` (`private`, `public`, `joining`, `joined`), and in a session its `title`, `address`, `code`, `owner`, `members`, `revision` and who changed the song last. |
 | `session_chat` | events, 250 ms | yes | The session's chat, which every person and cogent in it reads and writes. Pulled, the messages so far, or those after `after_seq`. |
@@ -220,6 +220,35 @@ a render runs LMMS takes no action from the cogent and pushes nothing the render
 play position is where it was. The size limit is the relay's: one answer is one frame of at most 1 MiB, and
 base64 makes four bytes of three.
 
+### Listening and sound design
+
+1. Pull `library` with `{"kind":"samples","query":"hihat","limit":10,"offset":0}`. The response has
+   `matches`, `offset` and `total`. Search is case-insensitive. The other kinds are `presets`, `instruments`
+   and `effects`. The default page has 25 entries and the maximum is 100.
+2. Pull `audio` with `sample` set to a returned relative sample name. This previews the start of the
+   factory recording as stereo PCM16 WAV without touching the project. Check `truncated` for long files.
+   Decode `base64` and pass the file to an audio-capable consumer for listening. Text-only clients can
+   use `analysis_only: true` to omit the media and compare measurements.
+3. Use `load_file` on a sample clip or instrument track. Sample clips expose source `frames`, `sample_rate`
+   and `reversed`. Use `set_clip` with `reversed` to mirror playback like Reverse Sample. AudioFileProcessor
+   offers named loop modes. TripleOscillator exposes waveform and modulation choices by name.
+4. Pull `library` with `{"kind":"effects","query":"delay"}` for the Add Effect list, including hosted
+   effects. Use the exact returned `plugin` as `add_effect.effect`. Two displayed names can be identical.
+   Pull the instrument track, sample track or mixer channel to inspect the ordered effects and wet levels.
+   Set `effects_enabled.id` with `set_control` to bypass or restore the whole rack.
+5. Render the same passage before and after an edit with `{"bars":[1,1],"mixer_channel":0,"analysis_only":true}`.
+   Compare the affected bus and the master. Restore the original control value after a temporary comparison.
+
+Both previews and renders return `analysis` computed from the stereo signal before encoding.
+`rms_100ms` gives linear RMS over successive 100 ms intervals including the last partial interval.
+`full_scale_frames` counts frames where either side reaches or exceeds full scale.
+`stereo_correlation` is the normalized left/right dot product, null if either side has zero energy.
+Negative values suggest cancellation when summed to mono. When `spectrum_available` is true,
+`band_fractions` divides spectral power at 80, 250, 2000 and 6000 Hz, ordered low to high.
+`power_centroid_hz` is the power-weighted mean frequency. Both exclude DC and return zeros for silence.
+The analyzer uses overlapping 2048-frame sine windows and sums channel powers separately.
+These measurements describe changes in timbre and dynamics. They cannot establish whether a mix sounds good.
+
 ### Actuators
 
 | | |
@@ -230,7 +259,7 @@ base64 makes four bytes of three.
 | Clips and notes | `add_clip`, `remove_clip`, `set_clip`, `set_notes`, `set_steps`, `set_automation` |
 | Mixer and effects | `add_mixer_channel`, `remove_mixer_channel`, `rename_mixer_channel`, `set_send`, `add_effect`, `remove_effect`, `move_effect` |
 | Project | `undo`, `redo`, `save_project`, `new_project`, `open_project`, `load_project_file` |
-| Session | `session_say` |
+| Session | `session_say`, `session_restore` |
 | For the user to hear | `sweep_control`, `play_notes` |
 | For the user to see | `show`, `point_at`, `stop_pointing` (only with LMMS's window) |
 | LMMS itself | `change_app`, `restart_app` (only in a copy that runs from the folder it was built in) |
@@ -414,6 +443,19 @@ cogent's work, its question and the answer to it go back and forth. The script t
 With `AIDE_TEST_HOLD=1` and a display, LMMS stays open afterwards with a chat that answers and the user's
 actions printed, to try it by hand. `AIDE_TEST_TRACE=1` prints each frame LMMS sends.
 
+### Verify a sound-design session
+
+With the disposable workspace image, Docker, the Metta Python environment and the broker's
+`user/ide-testing` scope described in `tests/aide/test-workspace.py`, run
+`python3 tests/aide/listen.py build` after building LMMS, its plugins and `AideLiveSession`.
+The test uses an isolated project in the full offscreen window and requests a one-bar synth lead.
+The cogent must decode the master WAV in its workspace and report a digest prefix and left-channel
+sign change count in LMMS chat. The driver independently computes both values. It then asks the
+cogent to adjust the synth, add an effect and repeat the measurement on the same bar.
+The printed temporary folder retains the WAVs and an event log for reviewing the musical judgment.
+The workspace and its cache are disposable. The test exercises a cogent using code to analyze PCM.
+It does not require native audio input on the language model.
+
 ### With a real cogent
 
 `build/tests/AideLiveSession` is LMMS without its window: the engine, a new project and the surface, with a
@@ -511,7 +553,6 @@ set.
 - Marking a menu where the menu bar is the system's, and marking an item inside an open menu.
 - The key and the bar under the pointer in the piano roll, its zoom, and the keys in view.
 - A motion along more than two values, or of several controls as one.
-- Sub-plugin effects (LADSPA, LV2, VST), which need a key naming the plugin inside its host.
 - The controllers rack (LFO and peak controllers) and the piano roll's detuning curves.
 - Exporting the project to audio.
 - Several actions in one request.

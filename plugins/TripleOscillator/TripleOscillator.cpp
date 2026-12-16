@@ -102,6 +102,11 @@ OscillatorObject::OscillatorObject( Model * _parent, int _idx ) :
 	m_phaseOffsetRight( 0.0f ),
 	m_useWaveTable( true )
 {
+	// These button groups are integer models. Expose their choices in model order.
+	m_waveShapeModel.setProperty("optionNames", QStringList{"Sine", "Triangle", "Saw", "Square",
+		"Moog saw", "Exponential", "White noise", "User-defined"});
+	m_modulationAlgoModel.setProperty("optionNames", QStringList{"Phase", "Amplitude", "Mix", "Sync", "Frequency"});
+
 	// Connect knobs with Oscillators' inputs
 	connect( &m_volumeModel, SIGNAL( dataChanged() ),
 					this, SLOT( updateVolume() ), Qt::DirectConnection );

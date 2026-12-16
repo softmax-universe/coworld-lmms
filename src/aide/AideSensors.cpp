@@ -314,8 +314,24 @@ void registerAideSensors(AideSurface& surface)
 		AideSubscribe::state(250, levels));
 	surface.addSensor("library",
 		"What this copy of LMMS has to build with: instrument and effect plugins, and the sample and preset files "
-		"that came with it. It does not change while LMMS runs.",
-		AideSubscribe::state(1000, [] { return QJsonValue(aide::describeLibrary()); }));
+		"that came with it. Pull by kind for paged matches, including hosted effects in Add Effect. "
+		"Pass a matching plugin to add_effect or load_instrument, or a file to load_file.",
+		AideSubscribe::state(1000, [] { return QJsonValue(aide::describeLibrary()); }),
+		{{"kind", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"instruments", "effects", "samples", "presets"}}}},
+			{"query", QJsonObject{{"optional", true}, {"type", "string"}, {"description", "Case-insensitive substring."}}},
+			{"offset", QJsonObject{{"optional", true}, {"type", "integer"}, {"minimum", 0}}},
+			{"limit", QJsonObject{{"optional", true}, {"type", "integer"}, {"minimum", 1}, {"maximum", 100}}}},
+		[](const QJsonObject& args, AideReply reply) {
+			const QString kind = args.value("kind").toString();
+			const int offset = args.value("offset").toInt(args.contains("offset") ? -1 : 0);
+			const int limit = args.value("limit").toInt(args.contains("limit") ? -1 : 25);
+			if (!QStringList{"instruments", "effects", "samples", "presets"}.contains(kind) ||
+				offset < 0 || limit < 1 || limit > 100 || (args.contains("query") && !args.value("query").isString()))
+			{
+				return reply(aideInvalid("Choose a library kind, string query, nonnegative offset and limit 1–100."));
+			}
+			reply(AideResult(aide::searchLibrary(kind, args.value("query").toString(), offset, limit)));
+		});
 	registerAideAudio(surface);
 	new AideWatcher(surface);
 }

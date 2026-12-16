@@ -137,7 +137,8 @@ AideResult setControl(AutomatableModel* control, const QJsonValue& given)
 	else if (given.isString())
 	{
 		auto* list = dynamic_cast<ComboBoxModel*>(control);
-		const int option = list ? list->findText(given.toString()) : -1;
+		const int option = list ? list->findText(given.toString())
+			: control->property("optionNames").toStringList().indexOf(given.toString());
 		if (option < 0) { return aideInvalid(QString("The control %1 has no option named %2.").arg(control->fullDisplayName(), given.toString())); }
 		value = option;
 	}
@@ -153,9 +154,14 @@ AideResult setControl(AutomatableModel* control, const QJsonValue& given)
 	return AideResult(aide::describeControl(control));
 }
 
-// The effect chain `args` names: a mixer channel's, or an instrument track's own.
+// The mixer channel, instrument track or sample track that owns the rack.
 EffectChain* chainOf(Args args, AideResult& error)
 {
+	if (args.contains("mixer_channel") && args.contains("track"))
+	{
+		error = aideInvalid("Choose only one of mixer_channel and track.");
+		return nullptr;
+	}
 	if (args.contains("mixer_channel"))
 	{
 		const int index = args.value("mixer_channel").toInt(-1);
@@ -166,8 +172,11 @@ EffectChain* chainOf(Args args, AideResult& error)
 		}
 		return &Engine::mixer()->mixerChannel(index)->m_fxChain;
 	}
-	auto* track = find<InstrumentTrack>(args, "track", "an instrument track", error);
-	return track ? track->audioBusHandle()->effects() : nullptr;
+	auto* track = aide::objectOf(args.value("track"));
+	if (auto* instrument = dynamic_cast<InstrumentTrack*>(track)) { return instrument->audioBusHandle()->effects(); }
+	if (auto* sample = dynamic_cast<SampleTrack*>(track)) { return sample->audioBusHandle()->effects(); }
+	error = aideInvalid("Choose an instrument or sample track, or a mixer channel.");
+	return nullptr;
 }
 
 // Removes a track as the window does: its row first, then the track. A row
@@ -506,17 +515,30 @@ void registerAideActuators(AideSurface& surface)
 			return AideResult();
 		});
 
-	surface.addActuator("set_clip", "Moves a clip, changes its length, or mutes it.",
+	surface.addActuator("set_clip", "Moves a clip, changes its length, mutes it, or reverses a sample.",
 		{{"id", id("The clip's id.")}, {"start", optional(ticks("Where it starts."))},
-			{"length", optional(ticks("How long it is."))}, {"muted", optional(flag("Whether it is silent."))}},
+			{"length", optional(ticks("How long it is."))}, {"muted", optional(flag("Whether it is silent."))},
+			{"reversed", optional(flag("Play a sample clip backwards."))}},
 		[](Args args) {
 			AideResult error;
 			auto* clip = find<Clip>(args, "id", "a clip", error);
 			if (!clip) { return error; }
+			auto* sample = dynamic_cast<SampleClip*>(clip);
+			if (args.contains("reversed") && (!sample || !args.value("reversed").isBool()))
+			{
+				return aideInvalid("reversed requires a sample clip and a boolean.");
+			}
 			clip->addJournalCheckPoint();
 			if (args.contains("start")) { clip->movePosition(TimePos(args.value("start").toInt())); }
 			if (args.contains("length")) { clip->changeLength(TimePos(args.value("length").toInt())); }
 			if (args.contains("muted")) { clip->setMuted(args.value("muted").toBool()); }
+			if (args.contains("reversed") && sample->sample().reversed() != args.value("reversed").toBool())
+			{
+				sample->sample().setReversed(args.value("reversed").toBool());
+				sample->setStartTimeOffset(sample->length() - sample->startTimeOffset() - sample->sampleLength());
+				emit sample->wasReversed();
+				Engine::getSong()->setModified();
+			}
 			return AideResult(aide::describeClip(clip, AideDetail::NoNotes));
 		});
 
@@ -633,24 +655,20 @@ void registerAideActuators(AideSurface& surface)
 		});
 
 	surface.addActuator("add_effect",
-		"Adds an effect plugin to the end of a mixer channel's effects, or of an instrument track's own, and "
+		"Adds an effect plugin to the end of a mixer channel's effects, or of an instrument or sample track's own, and "
 		"answers with the effect and its controls. Name the plugin from the `library` sensor.",
 		{{"effect", text("The effect plugin.")},
 			{"mixer_channel", optional(number("The mixer channel's index, 0 for the master.", 0, 127, 1))},
-			{"track", optional(id("Or an instrument track's id."))}},
+			{"track", optional(id("Or an instrument or sample track's id."))}},
 		[](Args args) {
 			AideResult error;
 			EffectChain* chain = chainOf(args, error);
 			if (!chain) { return error; }
 			const QString plugin = args.value("effect").toString();
-			const Plugin::Descriptor* descriptor = nullptr;
-			for (const Plugin::Descriptor* each : getPluginFactory()->descriptors(Plugin::Type::Effect))
-			{
-				if (plugin == each->name && !each->subPluginFeatures) { descriptor = each; }
-			}
-			if (!descriptor) { return aideInvalid(QString("LMMS has no effect plugin named %1. The `library` sensor lists them.").arg(plugin)); }
-			Plugin::Descriptor::SubPluginFeatures::Key key(descriptor, descriptor->name);
-			Effect* effect = Effect::instantiate(descriptor->name, chain, &key);
+			auto keys = aide::effectKeys();
+			const auto key = std::find_if(keys.begin(), keys.end(), [&](const auto& k) { return aide::effectId(k) == plugin; });
+			if (key == keys.end()) { return aideInvalid("Unknown effect. Pull library with kind effects for plugin ids."); }
+			Effect* effect = Effect::instantiate(key->desc->name, chain, &*key);
 			if (!effect) { return aideFailed("The effect could not be loaded."); }
 			chain->appendEffect(effect);
 			chain->enabledModel().setValue(true);

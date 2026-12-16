@@ -151,7 +151,8 @@ QJsonObject shown(const AideResult& result)
 {
 	if (!result.ok()) { return {{"error", shown(*result.error)}}; }
 	QJsonObject value = result.value.toObject();
-	if (value.contains("base64"))
+	const bool keepWave = qEnvironmentVariableIsSet("LMMS_TEST_KEEP_WAV") && value.value("mime") == "audio/wav";
+	if (value.contains("base64") && !keepWave)
 	{
 		value.insert("base64", QString("(%1 characters)").arg(value.value("base64").toString().size()));
 	}
