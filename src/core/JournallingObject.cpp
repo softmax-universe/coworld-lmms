@@ -118,7 +118,8 @@ void JournallingObject::restoreState( const QDomElement & _this )
 	QDomNode node = _this.firstChild();
 	while( !node.isNull() )
 	{
-		if( node.isElement() && node.nodeName() == "journal" )
+		if (node.isElement() && (node.nodeName() == "journal"
+			|| (s_restoreIds && node.nodeName() == "journallingObject")))
 		{
 			const jo_id_t new_id = node.toElement().attribute( "id" ).toInt();
 			if( new_id )
@@ -135,13 +136,21 @@ void JournallingObject::restoreState( const QDomElement & _this )
 
 
 
+bool JournallingObject::s_restoreIds = false;
+
 void JournallingObject::changeID( jo_id_t _id )
 {
 	if( id() != _id )
 	{
 		JournallingObject * jo = Engine::projectJournal()->
 											journallingObject( _id );
-		if( jo != nullptr )
+		if (jo != nullptr && s_restoreIds)
+		{
+			// A song that says its ids is right about them: what holds this one was given it when it was
+			// made, a moment ago, or was never told one, and gets another.
+			jo->changeID(Engine::projectJournal()->generateId());
+		}
+		else if( jo != nullptr )
 		{
 			QString used_by = jo->nodeName();
 			if( used_by == "automatablemodel" &&

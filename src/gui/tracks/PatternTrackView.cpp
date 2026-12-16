@@ -68,7 +68,7 @@ PatternTrackView::PatternTrackView(PatternTrack* pt, TrackContainerView* tcv) :
 
 PatternTrackView::~PatternTrackView()
 {
-	getGUI()->patternEditor()->m_editor->removeViewsForPattern(PatternTrack::s_infoMap[m_patternTrack]);
+	removeViewsForPattern();
 }
 
 
@@ -76,8 +76,24 @@ PatternTrackView::~PatternTrackView()
 
 bool PatternTrackView::close()
 {
-	getGUI()->patternEditor()->m_editor->removeViewsForPattern(PatternTrack::s_infoMap[m_patternTrack]);
+	removeViewsForPattern();
+	// Closed, the view is deleted later, when its track may be gone and another be where it was
+	m_patternTrack = nullptr;
 	return TrackView::close();
+}
+
+
+
+
+void PatternTrackView::removeViewsForPattern()
+{
+	// The track may have been deleted before its view: close() is how the view learns of it.
+	// Such a track is not in the map anymore, and must not be put back there by looking it up.
+	const auto it = PatternTrack::s_infoMap.constFind(m_patternTrack);
+	if (m_patternTrack != nullptr && it != PatternTrack::s_infoMap.constEnd())
+	{
+		getGUI()->patternEditor()->m_editor->removeViewsForPattern(it.value());
+	}
 }
 
 

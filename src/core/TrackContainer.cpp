@@ -41,6 +41,8 @@
 
 #include "GuiApplication.h"
 #include "MainWindow.h"
+#include "PatternEditor.h"
+#include "SongEditor.h"
 #include "TextFloat.h"
 
 namespace lmms
@@ -85,15 +87,36 @@ void TrackContainer::saveSettings( QDomDocument & _doc, QDomElement & _this )
 
 void TrackContainer::loadSettings( const QDomElement & _this )
 {
-	bool journalRestore = _this.parentNode().nodeName() == "journaldata";
+	// An undo step of the song holds the pattern store too, inside the first pattern track:
+	// that one is put back the same way, so look further up than the parent
+	bool journalRestore = false;
+	for (QDomNode node = _this.parentNode(); !node.isNull() && !journalRestore; node = node.parentNode())
+	{
+		journalRestore = node.nodeName() == "journaldata";
+	}
 	if( journalRestore )
 	{
+		// As Song::clearProject() does: the track views first. A view that outlives its track
+		// reads the track, and a PatternTrackView would look up a track that is gone.
+		if (gui::getGUI() != nullptr)
+		{
+			if (this == Engine::patternStore() && gui::getGUI()->patternEditor())
+			{
+				gui::getGUI()->patternEditor()->m_editor->clearAllTracks();
+			}
+			else if (this == Engine::getSong() && gui::getGUI()->songEditor())
+			{
+				gui::getGUI()->songEditor()->m_editor->clearAllTracks();
+			}
+		}
 		clearAllTracks();
 	}
 
 	static QProgressDialog * pd = nullptr;
 	bool was_null = ( pd == nullptr );
-	if (!journalRestore && gui::getGUI() != nullptr)
+	// A song that comes from a session loads without the box: the user did not ask for the load, the box would take
+	// the keyboard from whatever they are typing in, and its Cancel would leave a blank project in the song's place.
+	if (!journalRestore && gui::getGUI() != nullptr && !Engine::getSong()->isLoadingUnsaved())
 	{
 		if( pd == nullptr )
 		{

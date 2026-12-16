@@ -65,6 +65,10 @@ public:
 
 	virtual ~DataFile() = default;
 
+	//! While true, a project is written with the ids of its objects, which a file does not keep. A session
+	//! sends the song that way, so that every copy knows a track by the same id.
+	static bool s_keepIds;
+
 	//! @brief Performs basic validation, compared to file extension
 	bool validate( QString extension );
 
@@ -110,6 +114,7 @@ private:
 	static QString typeName( Type type );
 
 	void cleanMetaNodes( QDomElement de );
+
 
 	void mapSrcAttributeInElementsWithResources(const QMap<QString, QString>& map);
 

@@ -5,7 +5,7 @@
  *
  *   node scripted-cogent.mjs /path/to/lmms [/path/to/AideLiveSession]
  *
- * Done means: LMMS sent its credential and its `hello` (who it is, its guide, eight sensors and every actuator
+ * Done means: LMMS sent its credential and its `hello` (who it is, its guide, eleven sensors and every actuator
  * with the schema of its arguments) and read the chat's history; each sensor that can be subscribed to was, and
  * pushed; the script built a short piece through the actuators (an instrument track with notes, a mixer channel
  * with an effect, a drum pattern, tempo, playback, undo, save and open), using every actuator LMMS registered,
@@ -152,16 +152,18 @@ try {
 
   // What it registers: which sensors are pushed and how often at most, which are pulled and with what.
   const offered = Object.fromEntries(hello.sensors.map(each => [each.name, each]))
-  assert.deepEqual(Object.keys(offered), ['project', 'transport', 'user_action', 'levels', 'library', 'audio', 'view', 'interface'])
+  assert.deepEqual(Object.keys(offered), ['project', 'transport', 'user_action', 'levels', 'library', 'audio', 'view', 'interface',
+    'session', 'session_chat', 'project_file'])
   const state = min_interval_ms => ({ reports: 'state', min_interval_ms })
   assert.deepEqual(hello.sensors.map(each => each.subscribe),
-    [state(250), state(250), { reports: 'events', min_interval_ms: 250 }, state(250), state(1000), undefined, state(250), undefined])
-  assert.deepEqual(hello.sensors.filter(each => each.pull).map(each => each.name), ['project', 'audio', 'interface'])
+    [state(250), state(250), { reports: 'events', min_interval_ms: 250 }, state(250), state(1000), undefined, state(250), undefined,
+      state(250), { reports: 'events', min_interval_ms: 250 }, undefined])
+  assert.deepEqual(hello.sensors.filter(each => each.pull).map(each => each.name), ['project', 'audio', 'interface', 'session_chat', 'project_file'])
   assert.deepEqual(Object.keys(offered.project.pull.args.properties).sort(), ['bars', 'clip', 'detail', 'mixer_channel', 'track'])
   assert.deepEqual(Object.keys(offered.audio.pull.args.properties).sort(), ['bars', 'bitrate', 'format', 'mixer_channel'])
   assert.equal(offered.project.pull.args.required, undefined, 'every argument of a pull may be left out')
   const actuators = hello.actuators.map(each => each.name)
-  assert.equal(actuators.length, 32)
+  assert.equal(actuators.length, 34)
   for (const each of [...hello.sensors, ...hello.actuators]) assert.match(each.description, /\S/, `${each.name} has no description`)
   for (const each of hello.actuators.filter(each => each.args)) assert.equal(each.args.type, 'object', `the arguments of ${each.name}`)
   assert.deepEqual(hello.actuators.find(each => each.name === 'add_track').args.required, ['type'])
@@ -406,6 +408,17 @@ try {
   const reopenedLead = reopened.tracks.find(each => each.name === 'Lead synth')
   assert.equal((await pull('project', { track: reopenedLead.id })).clips[0].notes.length, 4)
   assert.match(await refused('open_project', { file: join(home, 'work', 'none.mmp') }, 'invalid'), /no file/)
+
+  // The project as a file the cogent keeps in its own workspace, and gives back.
+  const kept = await pull('project_file', { format: 'mmp' })
+  assert.match(kept.xml, /<lmms-project/)
+  assert.equal(kept.name, 'built.mmp')
+  assert((await pull('project_file')).base64.length > 100)
+  await actuate('load_project_file', { xml: kept.xml.replace(/bpm="\d+"/, 'bpm="97"'), discard_changes: true })
+  await pushed('the project given back', 'project', value => value.tempo.value === 97 && value.file === saved)
+  // The session is private: there is nobody to say anything to.
+  assert.match(await refused('session_say', { text: 'Anyone?' }, 'failed'), /no session/)
+  called.add('session_say')
 
   // Nothing LMMS registered is left untried.
   assert.deepEqual([...called].sort(), [...actuators].sort())

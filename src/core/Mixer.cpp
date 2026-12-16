@@ -856,6 +856,12 @@ void Mixer::loadSettings( const QDomElement & _this )
 	while( ! node.isNull() )
 	{
 		QDomElement mixch = node.toElement();
+		// A song that travels in a session has the mixer's id here too, which is no channel.
+		if (mixch.tagName() != "mixerchannel")
+		{
+			node = node.nextSibling();
+			continue;
+		}
 
 		// index of the channel we are about to load
 		int num = mixch.attribute( "num" ).toInt();

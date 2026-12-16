@@ -200,7 +200,7 @@ void PatternStore::updateComboBox()
 	for (int i = 0; i < numOfPatterns(); ++i)
 	{
 		PatternTrack* pt = PatternTrack::findPatternTrack(i);
-		m_patternComboBoxModel.addItem(pt->name());
+		m_patternComboBoxModel.addItem(pt != nullptr ? pt->name() : QString());
 	}
 	setCurrentPattern(curPattern);
 }

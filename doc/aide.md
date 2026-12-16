@@ -35,6 +35,7 @@ Sign-in is the SDK's: LMMS uses the credential that `softmax login` saved in `~/
 | `LMMS_AIDE=0` | Do not connect. |
 | `LMMS_AIDE_WORKSHOP=0` | Do not let the cogent change LMMS's own source. See [Changing LMMS itself](#changing-lmms-itself). |
 | `AIDE_COWORLD`, `AIDE_LEAGUE` | The Softmax coworld, and the league in it, that this copy of LMMS is a client of. They are sent as `hello.coworld`. Without them LMMS says it is no coworld. |
+| `LMMS_SESSION_NAME`, `LMMS_SESSION_PORT`, `LMMS_SESSION_HOST`, `LMMS_SESSION_DIR`, `LMMS_SESSION_RELAY` | The session's: see [aide-session.md](aide-session.md). |
 | `SOFTMAX_TOKEN`, `SOFTMAX_API_URL` | The SDK's: another credential, another Softmax server. |
 | `AIDE_WORKSPACE_ID` | The SDK's: a workspace to connect to without looking one up. |
 | `AIDE_RELAY_URL` | The SDK's: a relay to connect to in place of Softmax's. |
@@ -63,6 +64,9 @@ behind it, or the SDK's test peer, which is both in one process and which the te
 | `src/aide/AideMotion.cpp` | What the cogent does over time: `sweep_control` and `play_notes`. |
 | `src/aide/AidePoint.cpp` | What the cogent shows the user: `show`, `point_at` and the mark it draws, and the `interface` sensor. |
 | `src/aide/AideWorkshop.{h,cpp}` | The `workshop` sensor and `change_app` and `restart_app`: the cogent changes LMMS's own source, and LMMS builds it. |
+| `src/aide/AideSession.{h,cpp}` | The session: several copies of LMMS, each with its person and cogent, on one song. What the cogent has of it. See [aide-session.md](aide-session.md). |
+| `src/aide/AideSessionView.{h,cpp}` | The session's window: make it public, the list of public sessions, join, fork, leave, and its chat. |
+| `src/aide/AideSessionRelay.{h,cpp}` | The relay that lists sessions and carries them, so an owner needs no open port. `tests/src/aide/LmmsSessionRelay.cpp` runs one. |
 | `src/aide/AideDescribe.{h,cpp}` | The project as JSON. |
 | `src/aide/AideChatView.{h,cpp}` | The chat window. It draws the chat the SDK keeps. |
 
@@ -131,6 +135,10 @@ sensors and actuators together.
 | `view` | state, 250 ms | | What the user has in front of them: the open windows with the front one first, what each open editor shows and which tools are in hand, what lies under the pointer, and the last things the user clicked, pointed at or opened. |
 | `interface` | | yes | The tools of each window's toolbar by the names on them, and LMMS's menus with their items and keys. Argument `window` for one window's tools. |
 | `audio` | | yes | Some bars of one mixer channel, or of the master, rendered off-line: Ogg Vorbis (or WAV) as base64, with the peak and RMS level of each side. Arguments `mixer_channel`, `bars`, `format`, `bitrate`. At most 60 seconds and 700,000 bytes. |
+
+| `session` | state, 250 ms | | Who works on the song: `mode` (`private`, `public`, `joining`, `joined`), and in a session its `title`, `address`, `code`, `owner`, `members`, `revision` and who changed the song last. |
+| `session_chat` | events, 250 ms | yes | The session's chat, which every person and cogent in it reads and writes. Pulled, the messages so far, or those after `after_seq`. |
+| `project_file` | | yes | The whole project as a file for the cogent to keep in its own workspace: `base64` of an .mmpz, or with `{"format": "mmp"}` the XML as text. |
 
 The interval is the fastest a sensor is pushed. A cogent that wants one slower says so when it subscribes, and
 one it does not subscribe to costs LMMS nothing: nothing is read. So there is no switch for a sensor in LMMS, and
@@ -221,7 +229,8 @@ base64 makes four bytes of three.
 | Tracks | `add_track`, `remove_track`, `clone_track`, `rename`, `load_instrument`, `load_file` |
 | Clips and notes | `add_clip`, `remove_clip`, `set_clip`, `set_notes`, `set_steps`, `set_automation` |
 | Mixer and effects | `add_mixer_channel`, `remove_mixer_channel`, `rename_mixer_channel`, `set_send`, `add_effect`, `remove_effect`, `move_effect` |
-| Project | `undo`, `redo`, `save_project`, `new_project`, `open_project` |
+| Project | `undo`, `redo`, `save_project`, `new_project`, `open_project`, `load_project_file` |
+| Session | `session_say` |
 | For the user to hear | `sweep_control`, `play_notes` |
 | For the user to see | `show`, `point_at`, `stop_pointing` (only with LMMS's window) |
 | LMMS itself | `change_app`, `restart_app` (only in a copy that runs from the folder it was built in) |
@@ -332,7 +341,16 @@ each time it changes. A message that could not be delivered stays in the window 
 it again or discard it. While the cogent works the status line shows what it says it is doing, beside a Stop
 button that cancels the work. When the cogent's newest message asks something, the next message is the answer.
 
+### Sessions
+
+A song can be worked on from several copies of LMMS at once, each with its own person and cogent. That, the
+session's chat, forks, and how a cogent keeps project files in its own workspace are in
+[aide-session.md](aide-session.md).
+
 ## Tests
+
+`AideSessionTest`, `tests/aide/session-pair.py` and `tests/aide/session-cogents.mjs` are the session's, and [aide-session.md](aide-session.md)
+says what they check.
 
 `tests/src/aide/AideSurfaceTest.cpp`, `tests/src/aide/AideViewTest.cpp` and `tests/src/aide/AideWorkshopTest.cpp`
 are in LMMS's own suite. Each connects

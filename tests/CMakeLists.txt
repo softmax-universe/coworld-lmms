@@ -15,7 +15,8 @@ set(LMMS_TESTS
 )
 
 if(LMMS_HAVE_AIDE)
-	list(APPEND LMMS_TESTS src/aide/AideSurfaceTest.cpp src/aide/AideViewTest.cpp src/aide/AideWorkshopTest.cpp)
+	list(APPEND LMMS_TESTS src/aide/AideSessionTest.cpp src/aide/AideSurfaceTest.cpp src/aide/AideViewTest.cpp
+		src/aide/AideWorkshopTest.cpp)
 endif()
 
 foreach(LMMS_TEST_SRC IN LISTS LMMS_TESTS)
@@ -55,4 +56,11 @@ if(LMMS_HAVE_AIDE)
 	target_static_libraries(AideLiveSession PRIVATE lmmsobjs)
 	target_link_libraries(AideLiveSession PRIVATE ${QT_LIBRARIES})
 	target_compile_features(AideLiveSession PRIVATE cxx_std_20)
+
+	# The relay of sessions, to run by itself. See doc/aide-session.md.
+	add_executable(LmmsSessionRelay src/aide/LmmsSessionRelay.cpp)
+	target_include_directories(LmmsSessionRelay PRIVATE $<TARGET_PROPERTY:lmmsobjs,INCLUDE_DIRECTORIES>)
+	target_static_libraries(LmmsSessionRelay PRIVATE lmmsobjs)
+	target_link_libraries(LmmsSessionRelay PRIVATE ${QT_LIBRARIES})
+	target_compile_features(LmmsSessionRelay PRIVATE cxx_std_20)
 endif()

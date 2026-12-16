@@ -40,6 +40,7 @@
 #include "ControllerRackView.h"
 #ifdef LMMS_HAVE_AIDE
 #include "AideChatView.h"
+#include "AideSessionView.h"
 #endif
 #include "DeprecationHelper.h"
 #include "embed.h"
@@ -247,6 +248,7 @@ MainWindow::MainWindow() :
 
 MainWindow::~MainWindow()
 {
+	getGUI()->disconnectCogent();
 	for( PluginView *view : m_tools )
 	{
 		delete view->model();
@@ -473,6 +475,10 @@ void MainWindow::finalize()
 		tr("Show/hide the chat with your cogent") + " (Ctrl+8)", this, SLOT(toggleCogentWin()), m_toolBar);
 	cogent_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_8));
 	m_toolBarLayout->addWidget(cogent_window, 1, 8);
+	auto session_window = new ToolButton(embed::getIconPixmap("project_notes"),
+		tr("Show/hide the session: who works on this song, and their chat") + " (Ctrl+9)", this, SLOT(toggleSessionWin()), m_toolBar);
+	session_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_9));
+	m_toolBarLayout->addWidget(session_window, 1, 9);
 #endif
 	m_toolBarLayout->setColumnStretch( 100, 1 );
 
@@ -1022,6 +1028,13 @@ void MainWindow::toggleCogentWin()
 #endif
 }
 
+void MainWindow::toggleSessionWin()
+{
+#ifdef LMMS_HAVE_AIDE
+	if (getGUI()->getAideSessionView()) { toggleWindow(getGUI()->getAideSessionView()); }
+#endif
+}
+
 
 
 
@@ -1094,6 +1107,8 @@ void MainWindow::updateViewMenu()
 #ifdef LMMS_HAVE_AIDE
 	m_viewMenu->addAction(embed::getIconPixmap("project_notes"), tr("Cogent") + "\tCtrl+8",
 		this, SLOT(toggleCogentWin()));
+	m_viewMenu->addAction(embed::getIconPixmap("project_notes"), tr("Session") + "\tCtrl+9",
+		this, SLOT(toggleSessionWin()));
 #endif
 
 	m_viewMenu->addSeparator();

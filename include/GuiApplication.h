@@ -35,6 +35,7 @@ class QSocketNotifier;
 
 namespace lmms
 {
+class AideSession;
 class AideSurface;
 }
 
@@ -42,6 +43,7 @@ namespace lmms::gui
 {
 
 class AideChatView;
+class AideSessionView;
 class AutomationEditorWindow;
 class ControllerRackView;
 class MixerView;
@@ -86,9 +88,14 @@ public:
 	MicrotunerConfig* getMicrotunerConfig() { return m_microtunerConfig; }
 	//! The chat with the user's cogent, or null in a build without AIDE.
 	AideChatView* getAideChatView() { return m_aideChatView; }
+	//! The window of the session this copy is in, or null in a build without AIDE.
+	AideSessionView* getAideSessionView() { return m_aideSessionView; }
 	//! Connects LMMS to the user's cogent. Called once the first project is there: a cogent that acts on
 	//! what it finds must not find the project that LMMS starts with and then replaces.
 	void connectCogent();
+	//! Takes down what connects LMMS to the cogent, its windows and the session. Called before the engine
+	//! goes: all of it reads the song, on timers and when a frame comes, for as long as the event loop runs.
+	void disconnectCogent();
 	AutomationEditorWindow* automationEditor() { return m_automationEditor; }
 	ControllerRackView* getControllerRackView() { return m_controllerRackView; }
 
@@ -114,6 +121,7 @@ private:
 	ProjectNotes* m_projectNotes;
 	MicrotunerConfig* m_microtunerConfig;
 	AideChatView* m_aideChatView = nullptr;
+	AideSessionView* m_aideSessionView = nullptr;
 	AideSurface* m_aideSurface = nullptr;
 	ControllerRackView* m_controllerRackView;
 	QLabel* m_loadingProgressLabel;

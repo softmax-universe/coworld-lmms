@@ -262,6 +262,8 @@ public:
 	void loadProject( const QString & filename );
 	//! Loads the project in `contents` as the unsaved state of the project file `fileName`, or of none.
 	void loadUnsavedProject(const QString& contents, const QString& fileName);
+	//! Takes the tempo, the time signature, the master volume and the master pitch from a project's `head`.
+	void loadHead(const QDomElement& head);
 	bool guiSaveProject();
 	bool guiSaveProjectAs(const QString & filename);
 	bool saveProjectFile(const QString & filename, bool withResources = false);
@@ -281,6 +283,9 @@ public:
 		m_isCancelled = true;
 		Engine::audioEngine()->clearNewPlayHandles();
 	}
+
+	//! Whether the load going on is of a song that is not the user's own file, such as a session's: see `loadUnsavedProject`.
+	bool isLoadingUnsaved() const { return m_loadingUnsaved; }
 
 	bool isCancelled()
 	{

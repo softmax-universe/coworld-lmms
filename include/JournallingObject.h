@@ -44,6 +44,13 @@ public:
 		return m_id;
 	}
 
+	//! Gives the object this id, if no other object has it.
+	void takeId(jo_id_t id) { changeID(id); }
+
+	//! While true, an object that is restored takes the id its state was saved with, if that id is free.
+	//! A session loads the song that way, so that an object is the same one after the load.
+	static bool s_restoreIds;
+
 	void saveJournallingState( const bool newState )
 	{
 		m_journallingStateStack.push( m_journalling );
