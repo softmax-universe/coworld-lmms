@@ -55,6 +55,7 @@
 #include "EffectView.h"
 #include "Engine.h"
 #include "GuiApplication.h"
+#include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "InstrumentTrackView.h"
 #include "InstrumentTrackWindow.h"
@@ -65,6 +66,7 @@
 #include "MixerChannelView.h"
 #include "MixerView.h"
 #include "ModelView.h"
+#include "NStateButton.h"
 #include "PatternEditor.h"
 #include "PatternStore.h"
 #include "PianoRoll.h"
@@ -75,6 +77,8 @@
 #include "Song.h"
 #include "SongEditor.h"
 #include "TabWidget.h"
+#include "TimeLineWidget.h"
+#include "Timeline.h"
 #include "TimePos.h"
 #include "Track.h"
 #include "TrackContainerView.h"
@@ -378,10 +382,71 @@ QWidget* knobOf(AutomatableModel* control)
 		if (auto* track = dynamic_cast<Track*>(each))
 		{
 			openWindowOf(track);
-			break;
+			return widgetOf(control);
+		}
+	}
+	// An instrument's own knob, as a TripleOscillator's wave shape: the instrument is not a child of its track,
+	// so the track whose instrument holds the control is looked for, and its window opened.
+	for (const TrackContainer* tracks : {static_cast<TrackContainer*>(Engine::getSong()), static_cast<TrackContainer*>(Engine::patternStore())})
+	{
+		for (Track* track : tracks->tracks())
+		{
+			auto* instrumentTrack = dynamic_cast<InstrumentTrack*>(track);
+			const QObject* instrument = instrumentTrack ? instrumentTrack->instrument() : nullptr;
+			if (!instrument) { continue; }
+			for (const QObject* each = control; each; each = each->parent())
+			{
+				if (each == instrument)
+				{
+					openWindowOf(track);
+					return widgetOf(control);
+				}
+			}
 		}
 	}
 	return widgetOf(control);
+}
+
+// The parts of an editor's timeline that `point_at` can mark by `part`.
+const QStringList TimelineParts{"timeline", "loop", "loop_start", "loop_end", "playhead"};
+
+TimeLineWidget* timeLineOf(QWidget* window)
+{
+	if (!window) { return nullptr; }
+	const QList<TimeLineWidget*> lines = window->findChildren<TimeLineWidget*>();
+	return lines.isEmpty() ? nullptr : lines.first();
+}
+
+// Where a part of a timeline is drawn, in the timeline's own coordinates, kept inside what it shows.
+QRect timelinePart(TimeLineWidget* line, const QString& part)
+{
+	const QRect all = line->rect();
+	if (part == "timeline") { return all; }
+	Timeline* timeline = line->timeline();
+	auto at = [&](const TimePos& position, int half) {
+		const int x = qBound(0, line->markerX(position), qMax(0, all.width() - 1));
+		return QRect(x - half, 0, 2 * half, all.height()).intersected(all);
+	};
+	if (part == "loop_start") { return at(timeline->loopBegin(), 8); }
+	if (part == "loop_end") { return at(timeline->loopEnd(), 8); }
+	if (part == "playhead") { return at(timeline->pos(), 8); }
+	const int begin = qBound(0, line->markerX(timeline->loopBegin()), qMax(0, all.width() - 1));
+	const int end = qBound(0, line->markerX(timeline->loopEnd()), qMax(0, all.width() - 1));
+	return QRect(begin, 0, qMax(16, end - begin), all.height()).intersected(all);
+}
+
+// The loop of a timeline, and where its playhead is, in ticks and in bars counted from 1.
+QJsonObject describeTimeline(TimeLineWidget* line)
+{
+	Timeline* timeline = line->timeline();
+	const double perBar = TimePos::ticksPerBar();
+	return QJsonObject{
+		{"parts", QJsonArray::fromStringList(TimelineParts)},
+		{"loop", QJsonObject{{"enabled", timeline->loopEnabled()},
+			{"start", timeline->loopBegin().getTicks()}, {"end", timeline->loopEnd().getTicks()},
+			{"start_bar", timeline->loopBegin().getTicks() / perBar + 1}, {"end_bar", timeline->loopEnd().getTicks() / perBar + 1}}},
+		{"playhead", timeline->ticks()},
+	};
 }
 
 // Brings a clip of the song under the song editor's eye.
@@ -428,8 +493,10 @@ QList<Tool> toolsOf(QWidget* window)
 		{
 			QWidget* widget = bar->widgetForAction(action);
 			if (!widget || action->isSeparator()) { continue; }
-			// A button is named by its action. A box an editor put there itself, as the zoom is, by its tool tip.
-			const QString name = aide::plainText(qobject_cast<QToolButton*>(widget) ? action->text() : widget->toolTip());
+			// A button is named by its action. A box an editor put there itself, as the zoom is, by its tool tip,
+			// and so is a button added as a widget, as the timeline's loop points switch is: its action has no text.
+			QString name = aide::plainText(qobject_cast<QToolButton*>(widget) ? action->text() : widget->toolTip());
+			if (name.isEmpty()) { name = aide::plainText(widget->toolTip()); }
 			if (!name.isEmpty()) { tools.append({name, widget}); }
 		}
 	}
@@ -460,10 +527,16 @@ QJsonObject describeTools(const QString& name, QWidget* window)
 		QJsonObject described{{"tool", tool.name}};
 		const auto* button = qobject_cast<QAbstractButton*>(tool.widget);
 		if (button && button->isCheckable()) { described.insert("chosen", button->isChecked()); }
+		// A button that steps through states, as the loop points switch (0 off, 1 on) does, says which it is in.
+		if (const auto* states = qobject_cast<const NStateButton*>(tool.widget)) { described.insert("state", states->state()); }
 		tools.append(described);
 	}
 	QJsonObject described{{"window", name}, {"tools", tools}};
 	if (window != getGUI()->mainWindow()) { described.insert("open", window->isVisible()); }
+	if (window != getGUI()->mainWindow())
+	{
+		if (TimeLineWidget* line = timeLineOf(window)) { described.insert("timeline", describeTimeline(line)); }
+	}
 	return described;
 }
 
@@ -511,11 +584,11 @@ Place find(const QJsonObject& args, bool own, AideResult& error)
 	GuiApplication* gui = getGUI();
 	// A tool is named with the window it is in, or alone for LMMS's own toolbar.
 	const int named = args.contains("id") + args.contains("mixer_channel") + args.contains("menu")
-		+ (args.contains("window") || args.contains("tool"));
-	if (named != 1)
+		+ (args.contains("window") || args.contains("tool") || args.contains("part"));
+	if (named != 1 || (args.contains("tool") && args.contains("part")))
 	{
 		error = aideInvalid("Name one thing: `id` (a control, track, clip or effect), `mixer_channel`, `window`, "
-			"`window` with `tool`, or `menu`.");
+			"`window` with `tool`, `window` with `part`, or `menu`.");
 		return {};
 	}
 	if (args.contains("id"))
@@ -599,12 +672,28 @@ Place find(const QJsonObject& args, bool own, AideResult& error)
 		error = aideInvalid("`menu` must begin with the name of one of LMMS's menus, as the `interface` sensor lists them.");
 		return {};
 	}
-	const QString name = args.value("window").toString(args.contains("tool") ? "main" : "");
+	const QString name = args.value("window").toString(args.contains("tool") ? "main" : args.contains("part") ? "song_editor" : "");
 	QWidget* window = contentOf(name);
 	if (!window)
 	{
 		error = aideInvalid(QString("`window` is one of %1. An instrument's own window is named by its track's `id`.").arg(Windows.join(", ")));
 		return {};
+	}
+	if (args.contains("part"))
+	{
+		const QString part = args.value("part").toString();
+		TimeLineWidget* line = timeLineOf(window);
+		if (!line)
+		{
+			error = aideInvalid("Only the song editor, the piano roll and the automation editor have a timeline with parts.");
+			return {};
+		}
+		if (!TimelineParts.contains(part))
+		{
+			error = aideInvalid(QString("`part` is one of %1.").arg(TimelineParts.join(", ")));
+			return {};
+		}
+		return {line, [line = QPointer<TimeLineWidget>(line), part] { return line ? timelinePart(line, part) : QRect(); }};
 	}
 	if (!args.contains("tool"))
 	{
@@ -731,6 +820,11 @@ void registerAidePointing(AideSurface& surface)
 	pointed.insert("menu", QJsonObject{{"type", "string"}, {"optional", true},
 		{"description", "One of LMMS's menus, as `Edit`, or the way to an item in it, as `Edit > Undo`: the menu's "
 			"name in the menu bar is marked."}});
+	pointed.insert("part", QJsonObject{{"type", "string"}, {"enum", QJsonArray::fromStringList(TimelineParts)}, {"optional", true},
+		{"description", "A part of the timeline at the top of `window` (the song editor without it, or the piano roll "
+			"or the automation editor): `timeline` the bar ruler, `loop` the loop between its markers, `loop_start` and "
+			"`loop_end` its two markers, `playhead` where playback is. The `interface` sensor says where the loop is "
+			"and whether it is on."}});
 	pointed.insert("label", QJsonObject{{"type", "string"}, {"maxLength", 200}, {"optional", true},
 		{"description", "A few words drawn beside the mark, as \"Cutoff: how bright the sound is\"."}});
 	pointed.insert("seconds", QJsonObject{{"type", "number"}, {"minimum", 1}, {"maximum", 120}, {"optional", true},
@@ -741,8 +835,9 @@ void registerAidePointing(AideSurface& surface)
 	surface.addActuator("point_at",
 		"Points at something in LMMS's window for the user: draws a beating ring around it, with a `label` beside "
 		"it if you give one, for `seconds`. This is how you say \"this knob\" or \"here\". It can mark a control's "
-		"knob or fader, a track's row, a clip, an effect in its rack, a mixer channel, a window, a tool of a "
-		"toolbar, or a menu. What is not on the screen is brought there first, as `show` does, but a track and a "
+		"knob or fader (an instrument's own knobs too), a track's row, a clip, an effect in its rack, a mixer "
+		"channel, a window, a tool of a toolbar, a part of an editor's timeline (its loop markers, its playhead), "
+		"or a menu. What is not on the screen is brought there first, as `show` does, but a track and a "
 		"clip are marked where they lie in the song, and an effect in its rack. The user works on through the "
 		"mark: it takes no click. The answer says what was marked and whether it is `on_screen`. Name one thing.",
 		pointed, [pointing](const QJsonObject& args) { return pointing->point(args); });
@@ -753,7 +848,9 @@ void registerAidePointing(AideSurface& surface)
 	surface.addSensor("interface",
 		"What LMMS's window is made of besides the project: the tools of each window's toolbar, by the names on "
 		"them, with which are `chosen`, and LMMS's menus with shortcuts, enabled states and checked toggles. These are the names `point_at` "
-		"takes for a `tool` and a `menu`, and what the `view` sensor calls a tool the user has in hand. Pull it "
+		"takes for a `tool` and a `menu`, and what the `view` sensor calls a tool the user has in hand. An editor "
+		"with a timeline also has `timeline`: the `parts` `point_at` marks there, its `loop` (on or off, and from "
+		"where to where, in ticks and in bars counted from 1) and its `playhead` in ticks. Pull it "
 		"when the user asks where something is or what a tool does.",
 		{},
 		{{"window", QJsonObject{{"type", "string"}, {"enum", QJsonArray::fromStringList(Windows)}, {"optional", true},

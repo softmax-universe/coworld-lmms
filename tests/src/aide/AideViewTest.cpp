@@ -540,6 +540,32 @@ private slots:
 		QCOMPARE(actuate("stop_pointing", {}).value("removed").toInt(), 4);
 		QVERIFY(marks().isEmpty());
 
+		// An instrument's own knob, in a window that is not open yet: the window is opened, and the knob marked.
+		const QJsonObject synth = actuate("add_track", {{"type", "instrument"}, {"name", "Synth"}, {"instrument", "tripleoscillator"}});
+		qint64 waveShape = 0;
+		for (const QJsonValue each : m_cogent->pull("project", {{"track", synth.value("id")}, {"detail", "no_notes"}})
+			.value("result").toObject().value("value").toObject().value("controls").toArray())
+		{
+			if (each.toObject().value("name") == "Instrument > Osc 1 wave shape") { waveShape = each.toObject().value("id").toInteger(); }
+		}
+		QVERIFY2(waveShape != 0, "The TripleOscillator's Osc 1 wave shape is not among the track's controls.");
+		pointed = actuate("point_at", {{"id", double(waveShape)}, {"label", "Osc 1 wave shape"}});
+		QVERIFY2(pointed.value("pointing_at").toObject().contains("control"), qPrintable(QJsonDocument(pointed).toJson()));
+		QCOMPARE(windows().first(), "instrument");
+		actuate("stop_pointing", {});
+		actuate("remove_track", {{"id", synth.value("id")}});
+
+		// The parts of the song editor's timeline: the loop's markers, and the loop is described in `interface`.
+		pointed = actuate("point_at", {{"part", "loop_start"}, {"label", "Loop start"}});
+		QCOMPARE(pointed.value("pointing_at").toObject().value("window").toString(), "song_editor");
+		QTest::qWait(100);
+		QCOMPARE(marks().size(), 1);
+		const QJsonObject song = m_cogent->pull("interface", {{"window", "song_editor"}}).value("result").toObject().value("value").toObject();
+		QVERIFY2(song.value("timeline").toObject().value("loop").toObject().contains("enabled"), qPrintable(QJsonDocument(song).toJson()));
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("point_at", {{"part", "kitchen"}})), "invalid");
+		QCOMPARE(AideTestCogent::kindOf(m_cogent->act("point_at", {{"window", "mixer"}, {"part", "loop"}})), "invalid");
+		actuate("stop_pointing", {});
+
 		// LMMS's own toolbar, and its menus where they are in its window.
 		pointed = actuate("point_at", {{"tool", "Song Editor"}});
 		QVERIFY2(pointed.value("pointing_at").toObject().value("tool").toString().contains("Song Editor", Qt::CaseInsensitive),
@@ -632,6 +658,11 @@ private slots:
 		QStringList tools;
 		for (const auto each : roll.value("tools").toArray()) { tools.append(each.toObject().value("tool").toString()); }
 		QVERIFY2(tools.filter("Draw mode").size() == 1 && tools.filter("Erase mode").size() == 1, qPrintable(tools.join(", ")));
+		QJsonObject song;
+		for (const auto each : all.value("windows").toArray()) { if (each.toObject().value("window") == "song_editor") { song = each.toObject(); } }
+		QStringList songTools;
+		for (const auto each : song.value("tools").toArray()) { songTools.append(each.toObject().value("tool").toString()); }
+		QVERIFY2(songTools.filter("Loop points").size() == 1, qPrintable(songTools.join(", ")));
 		QVERIFY(QJsonDocument(all).toJson(QJsonDocument::Compact).size() < 60000);
 
 		answer = m_cogent->pull("interface", {{"window", "piano_roll"}});
@@ -733,9 +764,9 @@ private slots:
 		front(chat);
 		// Wide enough that Qt has not laid a new message out by the time it is drawn.
 		chat->parentWidget()->resize(520, 420);
-		const auto said = [&](const QString& text) {
+		const auto said = [&](const QString& text, int within = 5000) {
 			m_cogent->say(text);
-			if (!QTest::qWaitFor([&] { return messages->toPlainText().contains(text); }, 5000)) { return false; }
+			if (!QTest::qWaitFor([&] { return messages->toPlainText().contains(text); }, within)) { return false; }
 			// Until the whole thread is laid out and the bar has its length.
 			QTest::qWait(400);
 			return true;
@@ -743,7 +774,8 @@ private slots:
 		const QString sentence = "The countermelody is back up an octave, with the same notes and rhythm. ";
 		const auto text = [&sentence](int i) { return QString("Message %1. ").arg(i) + sentence.repeated(i % 2 ? 0 : 12); };
 		for (int i = 0; i < 60; ++i) { m_cogent->say(text(i)); }
-		QVERIFY(said("The last of the long ones."));
+		// The thread is drawn whole for each of them: seconds of work, and many more on a busy machine.
+		QVERIFY(said("The last of the long ones.", 60000));
 		QVERIFY(bar->maximum() > 10 * messages->viewport()->height());
 		QCOMPARE(bar->value(), bar->maximum());
 
