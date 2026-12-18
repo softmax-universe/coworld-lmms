@@ -184,12 +184,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [ x86_64, arm64 ]
+        # No x86_64: Homebrew stopped building bottles for Intel Macs in
+        # September 2026, so the dependencies compile from source there
+        # (LLVM, Rust, Python and Qt among them) and the job runs for hours
+        # without reaching the build.
+        arch: [ arm64 ]
         include:
-          - arch: x86_64
-            os: macos-15-intel
-            xcode: "16.4"
-            macosx_deployment_target: 10.15
           - arch: arm64
             os: macos-15
             xcode: "16.4"
