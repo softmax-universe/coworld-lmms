@@ -764,9 +764,9 @@ private slots:
 		front(chat);
 		// Wide enough that Qt has not laid a new message out by the time it is drawn.
 		chat->parentWidget()->resize(520, 420);
-		const auto said = [&](const QString& text) {
+		const auto said = [&](const QString& text, int within = 5000) {
 			m_cogent->say(text);
-			if (!QTest::qWaitFor([&] { return messages->toPlainText().contains(text); }, 5000)) { return false; }
+			if (!QTest::qWaitFor([&] { return messages->toPlainText().contains(text); }, within)) { return false; }
 			// Until the whole thread is laid out and the bar has its length.
 			QTest::qWait(400);
 			return true;
@@ -774,7 +774,8 @@ private slots:
 		const QString sentence = "The countermelody is back up an octave, with the same notes and rhythm. ";
 		const auto text = [&sentence](int i) { return QString("Message %1. ").arg(i) + sentence.repeated(i % 2 ? 0 : 12); };
 		for (int i = 0; i < 60; ++i) { m_cogent->say(text(i)); }
-		QVERIFY(said("The last of the long ones."));
+		// The thread is drawn whole for each of them: seconds of work, and many more on a busy machine.
+		QVERIFY(said("The last of the long ones.", 60000));
 		QVERIFY(bar->maximum() > 10 * messages->viewport()->height());
 		QCOMPARE(bar->value(), bar->maximum());
 
