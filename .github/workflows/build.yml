@@ -8,6 +8,7 @@ jobs:
   linux-x86_64:
     name: linux-x86_64
     runs-on: ubuntu-22.04
+    timeout-minutes: 120
     env:
       CMAKE_OPTS: >-
         -DUSE_WERROR=ON
@@ -100,6 +101,7 @@ jobs:
   linux-arm64:
     name: linux-arm64
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
     env:
       CMAKE_OPTS: >-
         -DUSE_WERROR=ON
@@ -196,6 +198,7 @@ jobs:
             macosx_deployment_target: 11.0
     name: macos-${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     env:
       CMAKE_OPTS: >-
         -Werror=dev
@@ -288,6 +291,7 @@ jobs:
   mingw:
     name: mingw64
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     env:
       CMAKE_OPTS: >-
         -Werror=dev
@@ -364,6 +368,7 @@ jobs:
   msvc:
     name: msvc-x64
     runs-on: windows-2025-vs2026
+    timeout-minutes: 120
     env:
       CCACHE_MAXSIZE: 0
       CCACHE_NOCOMPRESS: 1
@@ -451,6 +456,7 @@ jobs:
   msys2:
     name: windows-arm64
     runs-on: windows-11-arm
+    timeout-minutes: 120
     defaults:
       run:
         shell: msys2 {0}
